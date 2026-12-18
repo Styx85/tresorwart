@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -21,7 +22,8 @@ from tresorwart.einstellungen import (ANBIETER, ANMELDEWEG_METHODE, ANMELDEWEGE,
                                       ART_SCHLUESSELBUND, ARTEN_LOKAL, Profil, alle_profile,
                                       neuer_name, server_name, zuletzt_merken)
 from tresorwart.hibp import HibpPruefer
-from tresorwart.i18n import ntr, tr
+from tresorwart.i18n import ntr, tr, zahl
+from tresorwart.zeilen import textzeile
 from tresorwart.modell import GELB, GRAU, GRUEN, INFO, ROT, Eintrag
 from tresorwart.verzeichnis import Verzeichnis
 from tresorwart.zwischenablage import LOESCHEN_NACH_S, GeheimeAblage
@@ -39,7 +41,7 @@ AMPEL_NAME = {ROT: tr("Handlungsbedarf"), GELB: tr("Prüfen"), GRUEN: tr("In Ord
               INFO: tr("Hinweis")}
 # Übersetzer: Filter in der Liste, zeigt alle Einträge
 FILTER = [("alle", tr("Alle")), (ROT, tr("Handlungsbedarf")), (GELB, tr("Prüfen")), (GRUEN, tr("In Ordnung")),
-          ("verbesserung", tr("2FA / Passkey möglich"))]
+          ("verbesserung", tr("2FA / Passkey möglich")), ("dublette", tr("Doppelte Einträge"))]
 # Übersetzer: Wichtigkeit eines Kontos
 WICHTIG_TEXT = {3: tr("sehr wichtig"), 2: tr("wichtig"), 1: tr("normal")}
 ANDERE_SPEICHER = SEITENTITEL            # Titel der Abgleich-Seite – dieselbe Übersetzung wie dort
@@ -65,6 +67,10 @@ def im_hintergrund(arbeit, fertig=None, fehler=None):
         try:
             erg = arbeit()
         except Exception as exc:  # noqa: BLE001 – Fehler wird angezeigt, nicht protokolliert
+            if not isinstance(exc, BwFehler):
+                # Unerwartet: nur Art + Codestelle ins Terminal, nie den Fehlertext (kann Tresordaten enthalten)
+                # EN: unexpected: only type + code location to the terminal, never the message (may hold vault data)
+                print("Tresorwart:", modell.fehlerort(exc), file=sys.stderr)
             if fehler:
                 GLib.idle_add(_einmal, fehler, exc)
             return
@@ -85,6 +91,9 @@ class Fenster(Adw.ApplicationWindow):
         self.staerke_fn, self.zxcvbn_da = staerke.bewerter()
         self._staerke_cache: dict[str, int] = {}
         self.eintraege: list[Eintrag] = []
+        self._seiten = pruefung.seiten_anzahl([])   # Einträge je Seite (Überschriften bei „Nach Seite“)
+        self._auf_uebersicht = True      # rechts steht die Übersicht (kein Zurück-Knopf nötig)
+        self._uebersprungen = 0          # Einträge, die sich beim letzten Lesen nicht umwandeln ließen
         self.lecks: dict[str, int | None] | None = None
         self.lauf = 0                 # erhöht sich bei jedem Sperren -> alte Ergebnisse verwerfen
         self.status_bw: dict = {}
@@ -231,8 +240,8 @@ class Fenster(Adw.ApplicationWindow):
 
         # Womit ist dieses Konto verbunden? Immer sichtbar, solange angemeldet.
         self.verbindung = Adw.PreferencesGroup(title=tr("Verbindung"))
-        self.zeile_server = Adw.ActionRow(title=tr("Server"), use_markup=False, css_classes=["property"])
-        self.zeile_konto = Adw.ActionRow(title=tr("Konto"), use_markup=False, css_classes=["property"])
+        self.zeile_server = textzeile(Adw.ActionRow, title=tr("Server"), css_classes=["property"])
+        self.zeile_konto = textzeile(Adw.ActionRow, title=tr("Konto"), css_classes=["property"])
         self.knopf_abmelden = abmelden = Gtk.Button(label=tr("Abmelden"), valign=Gtk.Align.CENTER, css_classes=["flat"],
                                                     tooltip_text=tr("Neu anmelden, z. B. mit anderem Server"))
         abmelden.connect("clicked", lambda *_: self._abmelden_fragen())
@@ -307,7 +316,20 @@ class Fenster(Adw.ApplicationWindow):
         self.inhalt_titel = Adw.WindowTitle(title=tr("Übersicht"))
         ik = Adw.HeaderBar()
         ik.set_title_widget(self.inhalt_titel)
+        # Zurück zur Übersicht im breiten Fenster (im schmalen bringt libadwaita den eigenen Zurück-Knopf)
+        # EN: back to the overview in the wide window (in the narrow one libadwaita shows its own back button)
+        self.knopf_zurueck = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=tr("Zur Übersicht (Esc)"),
+                                        visible=False)
+        self.knopf_zurueck.connect("clicked", lambda *_: self._zur_uebersicht())
+        ik.pack_start(self.knopf_zurueck)
         inhalt_tv.add_top_bar(ik)
+        esc = Gtk.EventControllerKey()
+        # nicht aus Textfeldern heraus (z. B. Hauptpasswort eines Nebenspeichers – das Getippte ginge verloren)
+        # EN: not from text fields (e.g. a secondary store's master password – the typed text would be lost)
+        esc.connect("key-pressed", lambda _c, taste, _code, _mod: self._zur_uebersicht()
+                    if taste == Gdk.KEY_Escape and self.knopf_zurueck.get_visible()
+                    and not isinstance(self.get_focus(), Gtk.Editable) else False)
+        inhalt_tv.add_controller(esc)
         self.inhalt_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         inhalt_tv.set_content(self.inhalt_scroll)
         self.inhalt = Adw.NavigationPage(title=tr("Übersicht"), child=inhalt_tv)
@@ -317,6 +339,7 @@ class Fenster(Adw.ApplicationWindow):
         bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
         bp.add_setter(self.split, "collapsed", True)
         self.add_breakpoint(bp)
+        self.split.connect("notify::collapsed", lambda *_: self._zurueck_setzen())
 
         from gi.repository import Gio
         neu = Gio.SimpleAction(name="neu")
@@ -331,6 +354,8 @@ class Fenster(Adw.ApplicationWindow):
             try:
                 erg = arbeit()
             except Exception as exc:  # noqa: BLE001 – wird angezeigt, nicht protokolliert
+                if not isinstance(exc, BwFehler):
+                    print("Tresorwart:", modell.fehlerort(exc), file=sys.stderr)   # nur Art + Codestelle
                 if fehler:
                     GLib.idle_add(_einmal, fehler, exc)
                 return
@@ -498,7 +523,7 @@ class Fenster(Adw.ApplicationWindow):
         if all(k.name != self.profil.name for k in konten):
             konten.insert(0, self.profil)
         for k in konten:
-            z = Adw.ActionRow(title=k.titel, subtitle=k.untertitel, use_markup=False, activatable=True)
+            z = textzeile(Adw.ActionRow, title=k.titel, subtitle=k.untertitel, activatable=True)
             if k.name == self.profil.name:
                 z.add_suffix(Gtk.Image(icon_name="object-select-symbolic"))
             z.connect("activated", lambda _z, n=k.name: (self.konten_pop.popdown(), self._konto_wechseln(n)))
@@ -989,17 +1014,30 @@ class Fenster(Adw.ApplicationWindow):
             return cache[h]
 
         def lesen():
-            return modell.aus_bw_liste(self.bw.eintraege(), stark)
+            uebersprungen: list[str] = []
+            es = modell.aus_bw_liste(self.bw.eintraege(), stark, uebersprungen)
+            for ort in uebersprungen:
+                print("Tresorwart: Eintrag übersprungen:", ort, file=sys.stderr)
+            return es, len(uebersprungen)
 
         def sync_lesen():
             self.bw.synchronisieren()
             return lesen()
 
-        def gelesen(es):
+        def uebersprungen_melden(n):
+            self._uebersprungen = n
+            if n:
+                self._toast(ntr("{n} Eintrag ließ sich nicht lesen und fehlt in der Liste",
+                                "{n} Einträge ließen sich nicht lesen und fehlen in der Liste",
+                                n).format(n=zahl(n)))
+
+        def gelesen(erg):
             if lauf != self.lauf:
                 return
+            es, n = erg
             self.eintraege = es
             self.leck_status = tr("Prüfe Datenlecks …")
+            uebersprungen_melden(n)
             self._neu_bewerten()
             if synchronisieren:
                 self._bw(sync_lesen, synchronisiert, sync_fehler)
@@ -1016,10 +1054,12 @@ class Fenster(Adw.ApplicationWindow):
                         else tr("Abgleich mit dem Server fehlgeschlagen – lokaler Stand"))
             lecks_pruefen()
 
-        def synchronisiert(es):
+        def synchronisiert(erg):
             if lauf != self.lauf:
                 return
+            es, n = erg
             self.eintraege = es
+            uebersprungen_melden(n)
             self._neu_bewerten()
             lecks_pruefen()
 
@@ -1066,6 +1106,8 @@ class Fenster(Adw.ApplicationWindow):
         self.liste.remove_all()
         self.inhalt_scroll.set_child(None)
         self.inhalt_titel.set_title(tr("Übersicht"))
+        self._auf_uebersicht = True
+        self._zurueck_setzen()
         self.split.set_show_content(False)
         self.status_bw["status"] = "unauthenticated" if self._anmeldung_noetig() else "locked"
         self._sperr_seite_zeigen(grund=grund)
@@ -1133,6 +1175,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def _liste_fuellen(self):
         """Zeilen nur neu bauen, wenn sich die Einträge ändern – sonst an Ort und Stelle aktualisieren."""
+        self._seiten = pruefung.seiten_anzahl(self.eintraege)
         self._rang = {e.id: i for i, e in enumerate(pruefung.sortiert(self.eintraege, self._sortier_art()))}
         if set(self._zeilen) != {e.id for e in self.eintraege}:
             self._zeilen.clear()
@@ -1178,8 +1221,8 @@ class Fenster(Adw.ApplicationWindow):
     def _kopfzeile(self, zeile, davor):
         """Zwischenüberschrift, wenn die Gruppe wechselt (Seite, Anfangsbuchstabe, Alter …)."""
         art = self._sortier_art()
-        g = pruefung.gruppe(zeile.eintrag, art)
-        if davor is not None and pruefung.gruppe(davor.eintrag, art) == g:
+        g = pruefung.gruppe(zeile.eintrag, art, self._seiten)
+        if davor is not None and pruefung.gruppe(davor.eintrag, art, self._seiten) == g:
             zeile.set_header(None)
             return
         kopf = zeile.get_header()
@@ -1209,6 +1252,8 @@ class Fenster(Adw.ApplicationWindow):
             return False
         if f == "verbesserung" and not any(b.art in ("2fa", "passkey") for b in e.befunde):
             return False
+        if f == "dublette" and not e.dubletten:
+            return False
         q = self.suche.get_text().strip().casefold()
         if q:
             return q in e.suchtext
@@ -1232,9 +1277,20 @@ class Fenster(Adw.ApplicationWindow):
         self.liste.select_row(zeile)
 
     # ---------------------------------------------------------------- Inhalt
+    def _zurueck_setzen(self):
+        self.knopf_zurueck.set_visible(not self.split.get_collapsed() and not self._auf_uebersicht)
+
+    def _zur_uebersicht(self) -> bool:
+        self.ausgewaehlt = None
+        self.liste.unselect_all()
+        self._uebersicht_zeigen()
+        return True
+
     def _uebersicht_zeigen(self):
         self.inhalt_titel.set_title(tr("Übersicht"))
         self.inhalt.set_title(tr("Übersicht"))
+        self._auf_uebersicht = True
+        self._zurueck_setzen()
         z = pruefung.zusammenfassung(self.eintraege)
         seite = Adw.PreferencesPage()
         g = Adw.PreferencesGroup(title=tr("Zustand des Tresors"))
@@ -1255,6 +1311,7 @@ class Fenster(Adw.ApplicationWindow):
         d = Adw.PreferencesGroup(title=tr("Was ist zu tun?"))
         for art, titel, sub in (("leck", tr("Passwörter in Datenlecks"), tr("sofort ändern")),
                                 ("mehrfach", tr("Mehrfach genutzte Passwörter"), tr("ein Leck öffnet mehrere Konten")),
+                                ("dublette", tr("Doppelte Einträge"), tr("gleiche Seite, gleicher Benutzer")),
                                 ("schwach", tr("Schwache Passwörter"), tr("leicht zu erraten")),
                                 ("2fa", tr("2FA möglich, aber nicht im Tresor"), tr("wichtige Konten zuerst")),
                                 ("alt", tr("Lange nicht geändert"), tr("über ein Jahr alt")),
@@ -1276,13 +1333,15 @@ class Fenster(Adw.ApplicationWindow):
     def _details_zeigen(self, e: Eintrag):
         self.inhalt_titel.set_title(e.name or tr("(ohne Namen)"))
         self.inhalt.set_title(e.name or tr("Eintrag"))
+        self._auf_uebersicht = False
+        self._zurueck_setzen()
         seite = Adw.PreferencesPage()
 
         kopf = Adw.PreferencesGroup()
         stufe = WICHTIG_TEXT[e.wichtigkeit]
         wichtigkeit = (tr("Wichtigkeit: {stufe} ({grund})").format(stufe=stufe, grund=e.wichtigkeit_grund)
                        if e.wichtigkeit_grund else tr("Wichtigkeit: {stufe}").format(stufe=stufe))
-        status = Adw.ActionRow(title=AMPEL_NAME.get(e.ampel, ""), use_markup=False, subtitle=wichtigkeit)
+        status = textzeile(Adw.ActionRow, title=AMPEL_NAME.get(e.ampel, ""), subtitle=wichtigkeit)
         status.add_prefix(punkt(e.ampel, 16))
         kopf.add(status)
         seite.add(kopf)
@@ -1291,7 +1350,7 @@ class Fenster(Adw.ApplicationWindow):
         if not e.befunde:
             befunde.add(Adw.ActionRow(title=tr("Keine Auffälligkeiten")))
         for b in sorted(e.befunde, key=lambda b: {ROT: 0, GELB: 1, INFO: 2}.get(b.stufe, 3)):
-            r = Adw.ActionRow(title=b.text, use_markup=False, title_lines=2)
+            r = textzeile(Adw.ActionRow, title=b.text, title_lines=2)
             r.add_prefix(punkt(b.stufe if b.stufe != INFO else GRAU))
             if b.link:
                 k = Gtk.Button(label=tr("Anleitung"), valign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -1310,6 +1369,13 @@ class Fenster(Adw.ApplicationWindow):
         start.set_sensitive(bool(host))
         start.connect("activated", lambda *_: self._oeffnen(f"https://{host}/"))
         akt.add(start)
+        if (e.dubletten and self.abgleich.darf_schreiben
+                and self.profil.art in (ART_BITWARDEN, ART_KEEPASS)):
+            # Übersetzer: Knopf, führt doppelte Einträge (gleiche Seite, gleicher Benutzer) zusammen
+            zus = Adw.ButtonRow(title=tr("Doppelte Einträge zusammenführen …"), start_icon_name="edit-copy-symbolic")
+            zus.set_sensitive(not self.abgleich.schreibt)
+            zus.connect("activated", lambda *_: self.abgleich.zusammenfuehren_fragen(e.dubletten[0]))
+            akt.add(zus)
         if any(b.art == "2fa" for b in e.befunde) or e.id in self.profil.zweifa_extern:
             sw = Adw.SwitchRow(title=tr("2FA ist außerhalb des Tresors aktiv"),
                                subtitle=tr("z. B. per SMS oder eigener App – Hinweis ausblenden"),
@@ -1344,7 +1410,7 @@ class Fenster(Adw.ApplicationWindow):
         self.inhalt_scroll.set_child(seite)
 
     def _info(self, titel: str, wert: str) -> Adw.ActionRow:
-        r = Adw.ActionRow(title=titel, subtitle=wert, use_markup=False, css_classes=["property"])
+        r = textzeile(Adw.ActionRow, title=titel, subtitle=wert, css_classes=["property"])
         r.set_subtitle_selectable(True)
         return r
 

@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from tresorwart import abgleich
 from tresorwart import domains as dom
 from tresorwart import wichtigkeit
 from tresorwart.i18n import ntr, tr, zahl
@@ -44,8 +45,15 @@ def _alter_text(tage: int) -> str:
 
 
 def _befunde_gesundheit(e: Eintrag, mehrfach: Counter, lecks: dict[str, int | None] | None,
-                        einst: Einstellungen, jetzt: datetime) -> list[Befund]:
+                        einst: Einstellungen, jetzt: datetime, konten: Counter | None = None) -> list[Befund]:
     b: list[Befund] = []
+    konten = mehrfach if konten is None else konten
+    if e.dubletten:
+        d = e.dubletten[0]
+        n = len(d.tresor_ids)
+        b.append(Befund("dublette", GELB, ntr("Doppelter Eintrag: {n} Eintrag für {seite} mit diesem Benutzer",
+                                              "Doppelter Eintrag: {n} Einträge für {seite} mit diesem Benutzer",
+                                              n).format(n=n, seite=d.domain)))
     if not e.hat_passwort:
         if not e.hat_passkey:
             b.append(Befund("kein_passwort", INFO, tr("Kein Passwort hinterlegt")))
@@ -64,7 +72,7 @@ def _befunde_gesundheit(e: Eintrag, mehrfach: Counter, lecks: dict[str, int | No
         elif e.staerke == 2:
             b.append(Befund("schwach", GELB, tr("Passwort nur mittelstark")))
         n = mehrfach.get(e.pw_sha1, 0)
-        if n > 1:
+        if n > 1 and konten.get(e.pw_sha1, 0) > 1:   # nur Dubletten desselben Kontos zählen nicht als „mehrfach“
             b.append(Befund("mehrfach", ROT, ntr("Gleiches Passwort in {n} Eintrag",
                                                           "Gleiches Passwort in {n} Einträgen", n).format(n=n)))
         if e.pw_geaendert is not None:
@@ -115,6 +123,23 @@ def ampel(befunde: list[Befund], hat_passwort: bool) -> str:
     return GRUEN if hat_passwort else GRAU
 
 
+def _konten_je_passwort(eintraege: list[Eintrag], dubl: list) -> Counter:
+    """Wie viele verschiedene Konten ein Passwort nutzen – Dubletten (gleiche Seite, gleicher
+    Benutzer) gelten als ein Konto.
+    EN: how many distinct accounts use a password – duplicates (same site, same user) count as one."""
+    wurzel: dict[str, str] = {}
+
+    def finde(x: str) -> str:
+        while wurzel.setdefault(x, x) != x:
+            wurzel[x] = wurzel[wurzel[x]]
+            x = wurzel[x]
+        return x
+    for d in dubl:
+        for i in d.tresor_ids[1:]:
+            wurzel[finde(i)] = finde(d.tresor_ids[0])
+    return Counter(sha for sha, _ in {(e.pw_sha1, finde(e.id)) for e in eintraege if e.pw_sha1})
+
+
 def bewerten(eintraege: list[Eintrag], lecks: dict[str, int | None] | None = None,
              verz: Verzeichnis | None = None, einst: Einstellungen | None = None,
              jetzt: datetime | None = None) -> None:
@@ -123,11 +148,15 @@ def bewerten(eintraege: list[Eintrag], lecks: dict[str, int | None] | None = Non
     verz = verz or Verzeichnis()
     jetzt = jetzt or datetime.now(timezone.utc)
     mehrfach = Counter(e.pw_sha1 for e in eintraege if e.pw_sha1)
+    dubl = abgleich.dubletten(eintraege)
+    for e in eintraege:
+        e.dubletten = [d for d in dubl if e.id in d.tresor_ids]
+    konten = _konten_je_passwort(eintraege, dubl)
     for e in eintraege:
         z = verz.zweifa_fuer(e.domains, e.hosts)
         e.wichtigkeit, e.wichtigkeit_grund = wichtigkeit.bewerte(
             e.domains, z.stichworte if z else [], einst.extra_wichtig)
-        e.befunde = _befunde_gesundheit(e, mehrfach, lecks, einst, jetzt) + _befunde_verbesserung(e, verz, einst)
+        e.befunde = _befunde_gesundheit(e, mehrfach, lecks, einst, jetzt, konten) + _befunde_verbesserung(e, verz, einst)
         e.ampel = ampel(e.befunde, e.hat_passwort)
 
 
@@ -166,8 +195,11 @@ def sortiert(eintraege: list[Eintrag], art: str = "dringlich") -> list[Eintrag]:
     if art == "name":
         return sorted(eintraege, key=lambda e: (_buchstabe(e.name) != "#", name(e), e.benutzer.casefold()))
     if art == "seite":
-        return sorted(eintraege, key=lambda e: (_seite(e) == "", _buchstabe(_seite(e)) != "#", _seite(e),
-                                                name(e), e.benutzer.casefold()))
+        n = seiten_anzahl(eintraege)
+        # je Buchstabe erst die Seiten mit einem Eintrag, dann die mit mehreren (eigene Überschrift)
+        # EN: per letter first sites with one entry, then those with several (own heading)
+        return sorted(eintraege, key=lambda e: (_seite(e) == "", _buchstabe(_seite(e)) != "#", _buchstabe(_seite(e)),
+                                                n.get(_seite(e), 0) > 1, _seite(e), name(e), e.benutzer.casefold()))
     if art == "alt":
         return sorted(eintraege, key=lambda e: (not e.pw_geaendert, _zeit(e), name(e)))
     if art == "neu":
@@ -180,13 +212,26 @@ def _buchstabe(text: str) -> str:
     return z if "A" <= z <= "Z" or z in "ÄÖÜ" else "#"
 
 
-def gruppe(e: Eintrag, art: str = "dringlich") -> str:
-    """Überschrift, unter der der Eintrag in der Liste steht (bei Seite: Anfangsbuchstabe der
-    Seite – eine Überschrift je Domain wäre zu unruhig)."""
+def seiten_anzahl(eintraege: list[Eintrag]) -> Counter:
+    return Counter(_seite(e) for e in eintraege if _seite(e))
+
+
+def gruppe(e: Eintrag, art: str = "dringlich", seiten: Counter | None = None) -> str:
+    """Überschrift, unter der der Eintrag in der Liste steht. Bei Seite: eigene Überschrift für
+    Seiten mit mehreren Einträgen, sonst der Anfangsbuchstabe (eine Überschrift je Einzel-Seite
+    wäre zu unruhig).
+    EN: heading for the entry in the list. By site: own heading for sites with several entries,
+    otherwise the initial letter."""
     if art == "name":
         return _buchstabe(e.name)
     if art == "seite":
-        return _buchstabe(_seite(e)) if _seite(e) else tr("Ohne Adresse")
+        s = _seite(e)
+        if not s:
+            return tr("Ohne Adresse")
+        n = (seiten or {}).get(s, 0)
+        if n > 1:
+            return ntr("{seite} · {n} Eintrag", "{seite} · {n} Einträge", n).format(seite=s, n=zahl(n))
+        return _buchstabe(s)
     if art in ("alt", "neu"):
         return _alter_gruppe(e)
     return _AMPEL_GRUPPE.get(e.ampel, "")
@@ -198,4 +243,4 @@ def zusammenfassung(eintraege: list[Eintrag]) -> dict[str, int]:
     arten = Counter(b.art for e in eintraege for b in e.befunde)
     return {"gesamt": len(eintraege), "rot": z[ROT], "gelb": z[GELB], "gruen": z[GRUEN], "grau": z[GRAU],
             "lecks": arten["leck"], "schwach": arten["schwach"], "mehrfach": arten["mehrfach"],
-            "alt": arten["alt"], "http": arten["http"], "ohne_2fa": arten["2fa"], "passkey_moeglich": arten["passkey"]}
+            "alt": arten["alt"], "dubletten": len({id(d) for e in eintraege for d in e.dubletten}), "http": arten["http"], "ohne_2fa": arten["2fa"], "passkey_moeglich": arten["passkey"]}

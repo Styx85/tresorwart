@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import cached_property
@@ -40,6 +42,7 @@ class Eintrag:
     wichtigkeit: int = 1          # 1 normal, 2 wichtig, 3 sehr wichtig
     wichtigkeit_grund: str = ""
     geteilt: bool = False         # gehört einer Bitwarden-Organisation: nie Ziel von Ersetzen/Zusammenführen
+    dubletten: list = field(default_factory=list)   # abgleich.Dublette, in denen der Eintrag steckt (von pruefung)
 
     @cached_property
     def hosts(self) -> list[str]:
@@ -130,12 +133,31 @@ def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
     )
 
 
-def aus_bw_liste(items: list[dict], staerke_fn) -> list[Eintrag]:
-    """Wandelt die Liste um und leert sie danach (Klartext nicht länger als nötig halten)."""
+def fehlerort(exc: BaseException) -> str:
+    """Fehlerart und Codestellen ohne Fehlertext und ohne Werte (der Text kann Tresordaten enthalten).
+    EN: exception type and code locations, without message or values (the message may contain vault data)."""
+    orte = [f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in traceback.extract_tb(exc.__traceback__)]
+    return f"{type(exc).__name__} @ " + " ← ".join(reversed(orte[-4:]))
+
+
+def aus_bw_liste(items: list[dict], staerke_fn, uebersprungen: list[str] | None = None) -> list[Eintrag]:
+    """Wandelt die Liste um und leert sie danach (Klartext nicht länger als nötig halten).
+
+    Mit `uebersprungen` (nur für die Anzeige): ein Eintrag, der sich nicht lesen lässt, wird
+    ausgelassen und sein Fehlerort dort vermerkt. Ohne (Abgleich/Schreiben): Fehler bricht ab,
+    damit nichts für „fehlt“ gehalten wird.
+    EN: with `uebersprungen` (display only) an unreadable entry is skipped and its error location
+    recorded; without it (sync/writing) the error aborts, so nothing is mistaken for missing."""
     out = []
     try:
         for it in items:
-            e = aus_bw_item(it, staerke_fn)
+            try:
+                e = aus_bw_item(it, staerke_fn)
+            except Exception as exc:  # noqa: BLE001
+                if uebersprungen is None:
+                    raise
+                uebersprungen.append(fehlerort(exc))
+                continue
             if e is not None:
                 out.append(e)
     finally:

@@ -30,6 +30,9 @@ def _notloesung(pw: str, _hinweise: list[str]) -> int:
     return 4
 
 
+ZXCVBN_MAX = 72
+
+
 def bewerter():
     """Liefert (funktion(pw, hinweise) -> 0..4, ist_zxcvbn)."""
     try:
@@ -38,7 +41,10 @@ def bewerter():
         return _notloesung, False
 
     def _zx(pw: str, hinweise: list[str]) -> int:
-        # zxcvbn wird bei sehr langen Eingaben langsam; 100 Zeichen reichen zur Bewertung.
-        return int(zxcvbn(pw[:100], user_inputs=hinweise[:10])["score"])
+        # zxcvbn lehnt mehr als 72 Zeichen ab (ValueError) und wird bei langen Eingaben langsam;
+        # 72 Zeichen reichen zur Bewertung.
+        # EN: zxcvbn rejects more than 72 characters (ValueError) and gets slow on long input;
+        # 72 characters are enough to rate it.
+        return int(zxcvbn(pw[:ZXCVBN_MAX], user_inputs=hinweise[:10])["score"])
 
     return _zx, True

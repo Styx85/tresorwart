@@ -6,10 +6,10 @@ from tresorwart.verzeichnis import Passkey, Verzeichnis, ZweiFA
 JETZT = datetime(2026, 12, 16, tzinfo=timezone.utc)
 
 
-def item(i, pw=None, uris=("https://example.com",), totp=None, fido=None, geaendert=None, name=None):
+def item(i, pw=None, uris=("https://example.com",), totp=None, fido=None, geaendert=None, name=None, benutzer=None):
     return {"id": f"id{i}", "type": 1, "name": name or f"Eintrag {i}",
             "creationDate": (geaendert or JETZT).isoformat().replace("+00:00", "Z"),
-            "login": {"username": "max", "password": f"Xk7#pQ2!vLm9@zR4-{i}" if pw is None else pw, "totp": totp, "fido2Credentials": fido or [],
+            "login": {"username": benutzer or f"max{i}", "password": f"Xk7#pQ2!vLm9@zR4-{i}" if pw is None else pw, "totp": totp, "fido2Credentials": fido or [],
                       "uris": [{"uri": u} for u in uris]}}
 
 
@@ -172,3 +172,59 @@ def test_sortierungen_und_gruppen():
     assert [pruefung.gruppe(x, "name") for x in es] == ["Z", "A", "B", "#"]
     assert pruefung.gruppe(es[0], "alt") == "Letzter Monat" and pruefung.gruppe(es[1], "alt") == "Älter als 3 Jahre"
     assert len(pruefung.sortiert(es)) == 4                                               # Standard: Dringlichkeit
+
+
+def test_dubletten_in_der_liste_und_nicht_als_mehrfach():
+    # 1+2: gleiche Seite, gleicher Benutzer, gleiches Passwort → Dublette, kein „mehrfach“
+    es = modell.aus_bw_liste([item(1, pw="gleich-Xy9!", benutzer="max"), item(2, pw="gleich-Xy9!", benutzer="max"),
+                              item(3, uris=("https://andere.example",), benutzer="max")], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    arten = {e.id: {b.art for b in e.befunde} for e in es}
+    assert "dublette" in arten["id1"] and "dublette" in arten["id2"] and "dublette" not in arten["id3"]
+    assert "mehrfach" not in arten["id1"]
+    assert pruefung.zusammenfassung(es)["dubletten"] == 1
+    assert es[0].dubletten[0].tresor_ids == ["id1", "id2"]
+
+
+def test_mehrfach_bleibt_wenn_anderes_konto_dasselbe_passwort_hat():
+    es = modell.aus_bw_liste([item(1, pw="gleich-Xy9!", benutzer="max"), item(2, pw="gleich-Xy9!", benutzer="max"),
+                              item(3, pw="gleich-Xy9!", uris=("https://andere.example",))], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert all("mehrfach" in {b.art for b in e.befunde} for e in es)
+
+
+def test_dubletten_nicht_fuer_organisation():
+    a, b = item(1, benutzer="max"), item(2, benutzer="max")
+    b["organizationId"] = "org"
+    es = modell.aus_bw_liste([a, b], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert not any(e.dubletten for e in es)
+
+
+def test_gruppieren_nach_seite():
+    es = modell.aus_bw_liste([item(1, uris=("https://amazon.de",)), item(2, uris=("https://apple.com",)),
+                              item(3, uris=("https://www.apple.com",)), item(4, uris=("https://azure.com",))], stark)
+    seiten = pruefung.seiten_anzahl(es)
+    reihe = pruefung.sortiert(es, "seite")
+    assert [e.id for e in reihe] == ["id1", "id4", "id2", "id3"]     # Einzelne zuerst, dann die Gruppe
+    assert [pruefung.gruppe(e, "seite", seiten) for e in reihe] == ["A", "A", "apple.com · 2 Einträge",
+                                                                    "apple.com · 2 Einträge"]
+
+
+def test_lange_passwoerter_werden_bewertet():
+    f, ist_zx = staerke.bewerter()
+    assert f("Xk7#pQ2!vLm9@zR4" * 10, ["max"]) in range(5)        # 160 Zeichen: kein ValueError
+
+
+def test_kaputter_eintrag_wird_nur_in_der_anzeige_uebersprungen():
+    def boese(pw, _h):
+        if pw == "boese":
+            raise ValueError("darf nicht in die Meldung")
+        return 4
+    u: list[str] = []
+    es = modell.aus_bw_liste([item(1), item(2, pw="boese")], boese, u)
+    assert [e.id for e in es] == ["id1"] and len(u) == 1
+    assert u[0].startswith("ValueError @") and "darf nicht" not in u[0]
+    import pytest
+    with pytest.raises(ValueError):
+        modell.aus_bw_liste([item(2, pw="boese")], boese)

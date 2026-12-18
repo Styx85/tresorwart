@@ -20,8 +20,9 @@ und Englisch.
 ## Was sie kann
 
 - **Gesundheit:** Passwörter in Datenlecks (Have I Been Pwned), schwache (zxcvbn), mehrfach genutzte,
-  lange nicht geänderte Passwörter und unverschlüsselte `http://`-Adressen. Jeder Eintrag bekommt eine
-  Ampel.
+  lange nicht geänderte Passwörter, doppelte Einträge (gleiche Seite und gleicher Benutzer) und
+  unverschlüsselte `http://`-Adressen. Jeder Eintrag bekommt eine Ampel; nach Seite sortiert stehen
+  Seiten mit mehreren Einträgen unter einer eigenen Überschrift.
 - **Verbesserungen:** wo 2FA oder ein Passkey möglich, aber nicht im Tresor ist. Wichtige Konten
   (Bank, Mail, Google, Behörden) kommen zuerst.
 - **Passwort ändern:** öffnet `https://<seite>/.well-known/change-password` und legt ein neues
@@ -39,8 +40,9 @@ und Englisch.
 - **Haupttresor und Überführen:** Unter „Andere Speicher“ legt man ein Konto als Haupttresor fest.
   Das kann ein Bitwarden/Vaultwarden-Konto sein, eine KeePass-Datei, ein Firefox- oder
   Chrome/Chromium-Profil oder der GNOME-Schlüsselbund. Danach kann man:
-  - fehlende Zugänge einzeln oder alle auf einmal übernehmen
-  - neuere Passwörter das alte ersetzen lassen (das alte bleibt im Verlauf)
+  - fehlende Zugänge einzeln, eine Auswahl oder alle auf einmal übernehmen
+  - neuere Passwörter das alte ersetzen lassen, einzeln, eine Auswahl oder alle auf einmal (das alte
+    bleibt im Verlauf)
   - Dubletten zusammenführen
 
   Vor jedem Schreiben zeigt eine Vorschau, was passiert; erst dann wird das Passwort frisch aus der
@@ -102,11 +104,11 @@ gleich sind; dazu kommt eine signierte Herkunftsbescheinigung (wer hat was aus w
 So prüfst du einen Download:
 
 ```sh
-gh release download v0.2.0 -R Styx85/tresorwart
+gh release download v0.2.1 -R Styx85/tresorwart
 sha256sum -c SHA256SUMS
-gh attestation verify tresorwart-0.2.0-py3-none-any.whl -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.2.1-py3-none-any.whl -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
-gh attestation verify tresorwart-0.2.0.tar.gz -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.2.1.tar.gz -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
 ```
 
@@ -116,7 +118,7 @@ mit `pip install --require-hashes --no-deps -r build-requirements.txt` installie
 auf Ubuntu 24.04 mit Python 3.13; ein anderes Python oder zlib (z. B. zlib-ng) kann das Wheel anders
 komprimieren.
 
-Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.2.0-py3-none-any.whl`
+Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.2.1-py3-none-any.whl`
 installieren (GTK, libadwaita und PyGObject kommen vom System); am bequemsten bleibt `./install.sh`
 aus dem Repo, weil es auch den Eintrag im App-Menü anlegt.
 

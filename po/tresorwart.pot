@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Tresorwart\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-18 10:50+0100\n"
+"POT-Creation-Date: 2026-12-18 19:49+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -38,84 +38,84 @@ msgstr ""
 msgid "Schlüsselbund ohne Webadresse"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:21
+#: tresorwart/abgleich_seite.py:22
 msgid "Andere Speicher"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:36
+#: tresorwart/abgleich_seite.py:37
 msgid "Nur anderswo gespeichert – in den Haupttresor übernehmen."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:37
+#: tresorwart/abgleich_seite.py:38
 msgid "Anderswo jünger: vermutlich zuletzt dort geändert, Tresor veraltet."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:38
+#: tresorwart/abgleich_seite.py:39
 msgid "Anderswo älter: dort vermutlich veraltet – kann später weg."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:39
+#: tresorwart/abgleich_seite.py:40
 msgid "Steht so im Tresor – der Nebenspeicher braucht es nicht mehr."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:40
+#: tresorwart/abgleich_seite.py:41
 msgid "Programm- oder Netzwerkpasswörter ohne Webseite."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:95
+#: tresorwart/abgleich_seite.py:104
 msgid "Beim Abgleich einlesen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:102
+#: tresorwart/abgleich_seite.py:111
 msgid "Nach dem Übernehmen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:107
+#: tresorwart/abgleich_seite.py:116
 msgid "Gruppe zum Markieren"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:127
+#: tresorwart/abgleich_seite.py:136
 msgid "Bereinigen nur bei geschlossenem Browser"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:128
+#: tresorwart/abgleich_seite.py:137
 msgid "Vorher wird eine Kopie der Browserdatei angelegt."
 msgstr ""
 
 #. Übersetzer: Gruppenüberschrift – der Tresor, in den alles zusammengeführt wird
-#: tresorwart/abgleich_seite.py:170
+#: tresorwart/abgleich_seite.py:182
 msgid "Haupttresor"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:172
+#: tresorwart/abgleich_seite.py:184
 #, python-brace-format
 msgid "{konto} ist der Haupttresor"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:173
+#: tresorwart/abgleich_seite.py:185
 msgid ""
 "Fundstellen aus den Nebenspeichern lassen sich hierher überführen. Vor jedem "
 "Schreiben kommt eine Vorschau; Rückgängig geht bis zum Sperren."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:181
+#: tresorwart/abgleich_seite.py:193
 msgid "Dieses Konto ist nicht der Haupttresor"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:182
+#: tresorwart/abgleich_seite.py:194
 #, python-brace-format
 msgid "Haupttresor ist zurzeit „{konto}“."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:183
+#: tresorwart/abgleich_seite.py:195
 msgid "Noch kein Haupttresor festgelegt – nur Abgleich, kein Überführen."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:186
+#: tresorwart/abgleich_seite.py:198
 msgid "Als Haupttresor festlegen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:190
+#: tresorwart/abgleich_seite.py:202
 msgid ""
 "Haupttresor kann jedes Konto sein: Bitwarden/Vaultwarden, eine KeePass-"
 "Datei, ein Firefox- oder Chrome/Chromium-Profil oder der GNOME-Schlüsselbund "
@@ -123,291 +123,311 @@ msgid ""
 "Benutzer und Passwort."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:196
+#: tresorwart/abgleich_seite.py:208
 msgid "Nebenspeicher"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:197
+#: tresorwart/abgleich_seite.py:209
 msgid ""
 "Werden nur gelesen und mit dem Tresor verglichen; Passwörter werden dabei "
 "sofort zu Prüfwerten. Was nach dem Übernehmen mit einem Eintrag passiert, "
 "lässt sich je Speicher einstellen."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:200
+#: tresorwart/abgleich_seite.py:212
 msgid "Speicher neu suchen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:208
+#: tresorwart/abgleich_seite.py:221
 #, python-brace-format
 msgid "Hauptpasswort für {quelle}"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:213
+#: tresorwart/abgleich_seite.py:226
 msgid "Schreibe in den Haupttresor …"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:214
+#: tresorwart/abgleich_seite.py:227
 msgid "Einlesen und abgleichen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:220
+#: tresorwart/abgleich_seite.py:233
 msgid "Der Schlüsselbund fragt eventuell nach dem Passwort."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:220
+#: tresorwart/abgleich_seite.py:233
 msgid "Lese …"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:229 tresorwart/abgleich_seite.py:358
-#: tresorwart/abgleich_seite.py:714 tresorwart/abgleich_seite.py:945
+#. Übersetzer: Knopf über der Liste; bei „neuer“ werden die Passwörter im Haupttresor ersetzt
+#: tresorwart/abgleich_seite.py:257
+#, python-brace-format
+msgid "Alle übernehmen ({anzahl})"
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:258
+#, python-brace-format
+msgid "Alle neueren übernehmen ({anzahl})"
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:269
+#, python-brace-format
+msgid "Ausgewählte übernehmen ({anzahl})"
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:292 tresorwart/abgleich_seite.py:425
+#: tresorwart/abgleich_seite.py:786 tresorwart/abgleich_seite.py:957
+#: tresorwart/abgleich_seite.py:1107
 msgid "(ohne Benutzer)"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:231
+#: tresorwart/abgleich_seite.py:294
 msgid "geändert {datum:%d.%m.%Y}"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:237
+#: tresorwart/abgleich_seite.py:299
+msgid "Für „Ausgewählte übernehmen“ vormerken"
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:306
 msgid "im Datenleck"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:243 tresorwart/abgleich_seite.py:372
+#: tresorwart/abgleich_seite.py:312 tresorwart/abgleich_seite.py:439
 msgid "Im Tresor zeigen"
 msgstr ""
 
 #. Übersetzer: Knopf, übernimmt den Zugang in den Haupttresor
-#: tresorwart/abgleich_seite.py:250 tresorwart/abgleich_seite.py:790
+#: tresorwart/abgleich_seite.py:319 tresorwart/abgleich_seite.py:863
 msgid "Übernehmen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:251
+#: tresorwart/abgleich_seite.py:320
 msgid "Als neuen Eintrag in den Haupttresor übernehmen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:256
+#: tresorwart/abgleich_seite.py:325
 msgid "Passwort übernehmen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:258
+#: tresorwart/abgleich_seite.py:327
 msgid ""
 "Passwort im Haupttresor durch dieses ersetzen (das alte kommt in den Verlauf)"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:262
+#: tresorwart/abgleich_seite.py:331
 msgid "Mehrere passende Einträge – erst die Dubletten zusammenführen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:268
+#: tresorwart/abgleich_seite.py:337
 msgid "Ignorieren (ausblenden)"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:268
+#: tresorwart/abgleich_seite.py:337
 msgid "Wieder anzeigen"
 msgstr ""
 
 #. Übersetzer: Überschrift, Ergebnis des Abgleichs
-#: tresorwart/abgleich_seite.py:309
+#: tresorwart/abgleich_seite.py:380
 msgid "Ergebnis"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:318
+#: tresorwart/abgleich_seite.py:389
 msgid "Dubletten im Tresor"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:318
+#: tresorwart/abgleich_seite.py:389
 msgid "gleiche Seite, gleicher Benutzer, mehrere Einträge"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:325
+#: tresorwart/abgleich_seite.py:396
 #, python-brace-format
 msgid "{n} ignorierten Fall anzeigen"
 msgid_plural "{n} ignorierte Fälle anzeigen"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:330 tresorwart/fenster.py:1002
+#: tresorwart/abgleich_seite.py:401 tresorwart/fenster.py:1039
 msgid "Prüfe Datenlecks …"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:340
-#, python-brace-format
-msgid "Alle übernehmen ({anzahl})"
-msgstr ""
-
 #. Übersetzer: aufklappbare Zeile, zeigt die einzelnen Fundstellen
-#: tresorwart/abgleich_seite.py:346
+#: tresorwart/abgleich_seite.py:413
 msgid "Anzeigen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:356
+#: tresorwart/abgleich_seite.py:423
 #, python-brace-format
 msgid "Dubletten im Tresor ({anzahl})"
 msgstr ""
 
 #. Übersetzer: Zähler im Fuß der Liste, „rot/gelb/grün“ = Ampelfarbe
-#: tresorwart/abgleich_seite.py:360 tresorwart/fenster.py:1196
+#: tresorwart/abgleich_seite.py:427 tresorwart/fenster.py:1239
 #, python-brace-format
 msgid "{n} Eintrag"
 msgid_plural "{n} Einträge"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:363
+#: tresorwart/abgleich_seite.py:430
 msgid "gleiches Passwort"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:364
+#: tresorwart/abgleich_seite.py:431
 msgid "verschiedene Passwörter"
 msgstr ""
 
 #. Übersetzer: Knopf, führt Dubletten zu einem Eintrag zusammen
-#: tresorwart/abgleich_seite.py:368 tresorwart/abgleich_seite.py:884
+#: tresorwart/abgleich_seite.py:435 tresorwart/abgleich_seite.py:1046
 msgid "Zusammenführen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:369
+#: tresorwart/abgleich_seite.py:436
 msgid "Zu einem Eintrag zusammenführen, die übrigen in den Papierkorb"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:382
+#: tresorwart/abgleich_seite.py:449
 #, python-brace-format
 msgid "{n} Fundstelle ohne Passwort übergangen."
 msgid_plural "{n} Fundstellen ohne Passwort übergangen."
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:391
+#: tresorwart/abgleich_seite.py:457
+msgid "Abgleich nicht möglich: Einträge des Tresors ließen sich nicht lesen"
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:461
 msgid "Keine Quelle gewählt"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:419
+#: tresorwart/abgleich_seite.py:489
 #, python-brace-format
 msgid "nicht lesbar ({fehler})"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:450
+#: tresorwart/abgleich_seite.py:521
 #, python-brace-format
 msgid "{n} Zugang gelesen, {hinweis}"
 msgid_plural "{n} Zugänge gelesen, {hinweis}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:452
+#: tresorwart/abgleich_seite.py:523
 #, python-brace-format
 msgid "{n} Zugang gelesen"
 msgid_plural "{n} Zugänge gelesen"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:471
+#: tresorwart/abgleich_seite.py:542
 #, python-brace-format
 msgid "Abgleich fehlgeschlagen ({fehler})"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:503 tresorwart/fenster.py:565
-#: tresorwart/fenster.py:660
+#: tresorwart/abgleich_seite.py:574 tresorwart/fenster.py:590
+#: tresorwart/fenster.py:685
 msgid "Abbrechen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:511
+#: tresorwart/abgleich_seite.py:582
 msgid "Hauptpasswort für:"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:532
+#: tresorwart/abgleich_seite.py:604
 msgid "Es läuft noch eine Änderung – bitte gleich noch einmal"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:551
+#: tresorwart/abgleich_seite.py:623
 #, python-brace-format
 msgid "• … und {n} weiterer"
 msgid_plural "• … und {n} weitere"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:593
+#: tresorwart/abgleich_seite.py:665
 #, python-brace-format
 msgid "{n} geändert, dann abgebrochen"
 msgid_plural "{n} geändert, dann abgebrochen"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:602
+#: tresorwart/abgleich_seite.py:674
 #, python-brace-format
 msgid "Schreiben fehlgeschlagen ({fehler})"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:612
+#: tresorwart/abgleich_seite.py:684
 #, python-brace-format
 msgid "{n} Änderung"
 msgid_plural "{n} Änderungen"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:615
+#: tresorwart/abgleich_seite.py:687
 #, python-brace-format
 msgid "{text} – rückgängig nur die letzte ({n})"
 msgid_plural "{text} – rückgängig nur die letzten {n}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:618 tresorwart/abgleich_seite.py:1033
+#: tresorwart/abgleich_seite.py:690 tresorwart/abgleich_seite.py:1195
 msgid "Rückgängig"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:624 tresorwart/abgleich_seite.py:1058
+#: tresorwart/abgleich_seite.py:696 tresorwart/abgleich_seite.py:1220
 msgid "Rückgängig gerade nicht möglich"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:625 tresorwart/lokaler_tresor.py:316
+#: tresorwart/abgleich_seite.py:697 tresorwart/lokaler_tresor.py:316
 #: tresorwart/lokaler_tresor.py:669 tresorwart/schreiben.py:621
 msgid "Nichts mehr rückgängig zu machen (gesperrt)"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:654
+#: tresorwart/abgleich_seite.py:726
 #, python-brace-format
 msgid "Teilweise rückgängig ({grund}) – Rest erneut versuchen?"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:656 tresorwart/abgleich_seite.py:1074
+#: tresorwart/abgleich_seite.py:728 tresorwart/abgleich_seite.py:1236
 #, python-brace-format
 msgid "Rückgängig fehlgeschlagen: {grund}"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:680
+#: tresorwart/abgleich_seite.py:752
 msgid ""
 "Die Browser-Synchronisierung ist an: direkt in die Datei geschriebene "
 "Änderungen übernimmt sie eventuell nicht und kann sie mit dem Stand vom "
 "Server überschreiben."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:704
+#: tresorwart/abgleich_seite.py:776
 msgid ""
 "Der Browser speichert nur Webadressen (http/https) – nichts zu übernehmen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:707
+#: tresorwart/abgleich_seite.py:779
 msgid "Quelle nicht mehr verfügbar – bitte neu einlesen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:710
+#: tresorwart/abgleich_seite.py:782
 #, python-brace-format
 msgid "{n} Zugang wird als neuer Eintrag in „{konto}“ angelegt:"
 msgid_plural "{n} Zugänge werden als neue Einträge in „{konto}“ angelegt:"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:712
+#: tresorwart/abgleich_seite.py:784
 #, python-brace-format
 msgid "Neuer Eintrag in „{konto}“:"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:713
+#: tresorwart/abgleich_seite.py:785 tresorwart/abgleich_seite.py:956
 #, python-brace-format
 msgid "{name} · {benutzer} · aus {quelle}"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:719
+#: tresorwart/abgleich_seite.py:791
 #, python-brace-format
 msgid ""
 "{n} weitere Fundstelle mit gleicher Seite und gleichem Benutzer, aber "
@@ -418,13 +438,13 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:723
+#: tresorwart/abgleich_seite.py:795
 msgid ""
 "Das Passwort wird dazu einmal frisch aus der Quelle gelesen. Die Quelle "
 "selbst bleibt unverändert."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:727
+#: tresorwart/abgleich_seite.py:799
 #, python-brace-format
 msgid "Rückgängig machen lassen sich danach nur die letzte Übernahme."
 msgid_plural ""
@@ -432,19 +452,19 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:730
+#: tresorwart/abgleich_seite.py:802
 msgid ""
 "Übernommen werden nur Adresse, Benutzer und Passwort – Notizen, TOTP und "
 "Zusatzfelder nicht. Der Browser muss dafür geschlossen sein."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:732
+#: tresorwart/abgleich_seite.py:804
 msgid ""
 "Übernommen werden nur Adresse, Benutzer und Passwort (als Web-Formular-"
 "Passwort)."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:735
+#: tresorwart/abgleich_seite.py:807
 #, python-brace-format
 msgid "{n} Zugang ohne Webadresse wird übersprungen."
 msgid_plural "{n} Zugänge ohne Webadresse werden übersprungen."
@@ -452,88 +472,136 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Übersetzer: Knopf im Bestätigungsdialog, übernimmt die Zugänge in den Haupttresor
-#: tresorwart/abgleich_seite.py:789
+#: tresorwart/abgleich_seite.py:862
 msgid "In den Haupttresor übernehmen?"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:797
+#: tresorwart/abgleich_seite.py:870 tresorwart/abgleich_seite.py:944
 msgid "Quelle oder Eintrag nicht mehr da – bitte neu einlesen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:800
+#: tresorwart/abgleich_seite.py:873
 msgid "Geteilter Eintrag einer Organisation – bitte in Bitwarden selbst ändern"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:804
+#: tresorwart/abgleich_seite.py:877
 msgid ""
 "Die Fundstelle ist älter als der Haupttresor – ohne Passwortverlauf wird "
 "nicht ersetzt"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:806
+#: tresorwart/abgleich_seite.py:879
 msgid "ohne Benutzer"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:808
+#: tresorwart/abgleich_seite.py:881
 msgid ""
 "Das Passwort von „{eintrag}“ ({benutzer}) im Haupttresor wird durch das aus "
 "{quelle} (dort geändert {datum:%d.%m.%Y}) ersetzt."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:810
+#: tresorwart/abgleich_seite.py:883
 #, python-brace-format
 msgid ""
 "Das Passwort von „{eintrag}“ ({benutzer}) im Haupttresor wird durch das aus "
 "{quelle} ersetzt."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:813
+#: tresorwart/abgleich_seite.py:886
 #, python-brace-format
 msgid ""
 "Achtung: {konto} führt keinen Passwortverlauf – das bisherige Passwort gibt "
 "es danach nur bis zum Sperren (Rückgängig)."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:816
+#: tresorwart/abgleich_seite.py:889
 msgid ""
 "Das bisherige bleibt im Passwortverlauf (auch nach Rückgängig steht das "
 "übernommene dort); Adressen aus der Quelle, die im Eintrag fehlen, werden "
 "ergänzt."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:821
+#: tresorwart/abgleich_seite.py:894
 msgid ""
 "Achtung: Die Fundstelle ist älter als der Tresor – sie ist vermutlich "
 "veraltet."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:847
+#: tresorwart/abgleich_seite.py:920 tresorwart/abgleich_seite.py:1010
 msgid "Ersetzen"
 msgstr ""
 
 #. Übersetzer: Knopf im Bestätigungsdialog, ersetzt das Passwort
-#: tresorwart/abgleich_seite.py:847
+#: tresorwart/abgleich_seite.py:920
 msgid "Passwort im Haupttresor ersetzen?"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:854
+#: tresorwart/abgleich_seite.py:953
+#, python-brace-format
+msgid ""
+"Bei {n} Eintrag in „{konto}“ wird das Passwort durch das neuere aus dem "
+"Nebenspeicher ersetzt:"
+msgid_plural ""
+"Bei {n} Einträgen in „{konto}“ wird das Passwort durch das neuere aus dem "
+"Nebenspeicher ersetzt:"
+msgstr[0] ""
+msgstr[1] ""
+
+#: tresorwart/abgleich_seite.py:959
+#, python-brace-format
+msgid ""
+"Achtung: {konto} führt keinen Passwortverlauf – die bisherigen Passwörter "
+"gibt es danach nur bis zum Sperren (Rückgängig)."
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:962
+#, python-brace-format
+msgid ""
+"Darum höchstens {max} auf einmal – {n} weiterer bleibt für den nächsten "
+"Durchgang."
+msgid_plural ""
+"Darum höchstens {max} auf einmal – {n} weitere bleiben für den nächsten "
+"Durchgang."
+msgstr[0] ""
+msgstr[1] ""
+
+#: tresorwart/abgleich_seite.py:967
+msgid ""
+"Die bisherigen bleiben im Passwortverlauf; Adressen aus der Quelle, die im "
+"Eintrag fehlen, werden ergänzt."
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:971
+#, python-brace-format
+msgid "Rückgängig machen lässt sich danach nur die letzte Änderung."
+msgid_plural ""
+"Rückgängig machen lassen sich danach nur die letzten {n} Änderungen."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Übersetzer: Knopf im Bestätigungsdialog, ersetzt mehrere Passwörter
+#: tresorwart/abgleich_seite.py:1009
+msgid "Passwörter im Haupttresor ersetzen?"
+msgstr ""
+
+#: tresorwart/abgleich_seite.py:1016
 msgid "Dublette nicht mehr da – bitte neu einlesen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:859
+#: tresorwart/abgleich_seite.py:1021
 msgid "Behalten wird „{eintrag}“ (Passwort zuletzt geändert {datum:%d.%m.%Y})."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:861
+#: tresorwart/abgleich_seite.py:1023
 #, python-brace-format
 msgid "Behalten wird „{eintrag}“ (Passwort zuletzt geändert unbekannt)."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:863
+#: tresorwart/abgleich_seite.py:1025
 msgid "Übernommen werden Adressen, Einmalcodes, Notizen und eigene Felder aus:"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:865
+#: tresorwart/abgleich_seite.py:1027
 msgid ""
 "Abweichende Passwörter bleiben als verborgene Felder erhalten; die übrigen "
 "Einträge kommen in den Papierkorb. Einträge mit Passkey oder Anhang bitte "
@@ -541,70 +609,70 @@ msgid ""
 msgstr ""
 
 #. Übersetzer: Knopf im Bestätigungsdialog, führt die Dubletten zusammen
-#: tresorwart/abgleich_seite.py:884
+#: tresorwart/abgleich_seite.py:1046
 msgid "Dubletten zusammenführen?"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:898
+#: tresorwart/abgleich_seite.py:1060
 msgid "Nebenspeicher bereinigen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:899
+#: tresorwart/abgleich_seite.py:1061
 msgid ""
 "Was genau so im Haupttresor steht, kann aus dem Nebenspeicher weg (bzw. bei "
 "KeePass in eine Gruppe). Vorher wird neu gelesen und verglichen; fehlende "
 "oder neuere Zugänge bleiben immer stehen."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:902
+#: tresorwart/abgleich_seite.py:1064
 msgid "Auch veraltete Zugänge bereinigen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:903
+#: tresorwart/abgleich_seite.py:1065
 msgid "Tresor hat für denselben Zugang ein jüngeres Passwort"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:918
+#: tresorwart/abgleich_seite.py:1080
 #, python-brace-format
 msgid "{n} Zugang steht im Haupttresor"
 msgid_plural "{n} Zugänge stehen im Haupttresor"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:920
+#: tresorwart/abgleich_seite.py:1082
 msgid "(oben unter Nebenspeicher umstellen)"
 msgstr ""
 
 #. Übersetzer: Knopf, löscht die Zugänge im Nebenspeicher
-#: tresorwart/abgleich_seite.py:924
+#: tresorwart/abgleich_seite.py:1086
 msgid "In Gruppe verschieben"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:924 tresorwart/abgleich_seite.py:1054
+#: tresorwart/abgleich_seite.py:1086 tresorwart/abgleich_seite.py:1216
 msgid "Löschen"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:947
+#: tresorwart/abgleich_seite.py:1109
 #, python-brace-format
 msgid "{n} Zugang aus {quelle} in die Gruppe „{gruppe}“ verschieben:"
 msgid_plural "{n} Zugänge aus {quelle} in die Gruppe „{gruppe}“ verschieben:"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:950
+#: tresorwart/abgleich_seite.py:1112
 #, python-brace-format
 msgid "{n} Zugang aus {quelle} löschen:"
 msgid_plural "{n} Zugänge aus {quelle} löschen:"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:953
+#: tresorwart/abgleich_seite.py:1115
 msgid ""
 "Vorher wird neu gelesen und mit dem Haupttresor verglichen – nur was dann "
 "noch genau so im Tresor steht, wird angefasst."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:958
+#: tresorwart/abgleich_seite.py:1120
 #, python-brace-format
 msgid ""
 "Eine Sicherung der Datei kommt nach {ordner} und wird nach {n} Tag gelöscht."
@@ -614,7 +682,7 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:962
+#: tresorwart/abgleich_seite.py:1124
 #, python-brace-format
 msgid ""
 "Eine Sicherung der Schlüsselbund-Dateien kommt nach {ordner} (nach {n} Tag "
@@ -625,32 +693,32 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/abgleich_seite.py:967
+#: tresorwart/abgleich_seite.py:1129
 msgid ""
 "Rückgängig ist bis zum Sperren möglich (Sicherung nur im Arbeitsspeicher)."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:969
+#: tresorwart/abgleich_seite.py:1131
 msgid ""
 "Die Einträge kommen in den Papierkorb des Kontos (30 Tage wiederherstellbar)."
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:1049
+#: tresorwart/abgleich_seite.py:1211
 #, python-brace-format
 msgid "Bereinigen fehlgeschlagen ({fehler})"
 msgstr ""
 
 #. Übersetzer: Knöpfe im Bestätigungsdialog („Verschieben“ in eine KeePass-Gruppe, „Löschen“ der Zugänge)
-#: tresorwart/abgleich_seite.py:1053
+#: tresorwart/abgleich_seite.py:1215
 #, python-brace-format
 msgid "{quelle} bereinigen?"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:1054
+#: tresorwart/abgleich_seite.py:1216
 msgid "Verschieben"
 msgstr ""
 
-#: tresorwart/abgleich_seite.py:1076
+#: tresorwart/abgleich_seite.py:1238
 #, python-brace-format
 msgid "Rückgängig fehlgeschlagen ({fehler})"
 msgstr ""
@@ -921,7 +989,7 @@ msgstr ""
 msgid "bw antwortet nicht (Zeitüberschreitung)"
 msgstr ""
 
-#: tresorwart/bwclient.py:146 tresorwart/fenster.py:802
+#: tresorwart/bwclient.py:146 tresorwart/fenster.py:827
 msgid "Server-Adresse muss mit https:// beginnen"
 msgstr ""
 
@@ -970,7 +1038,7 @@ msgstr ""
 msgid "Bitwarden (EU)"
 msgstr ""
 
-#: tresorwart/einstellungen.py:34 tresorwart/fenster.py:178
+#: tresorwart/einstellungen.py:34 tresorwart/fenster.py:187
 msgid "Eigener Server"
 msgstr ""
 
@@ -987,7 +1055,7 @@ msgid "Chrome/Chromium-Profil"
 msgstr ""
 
 #: tresorwart/einstellungen.py:38 tresorwart/einstellungen.py:125
-#: tresorwart/fenster.py:780 tresorwart/fremdquellen.py:329
+#: tresorwart/fenster.py:805 tresorwart/fremdquellen.py:329
 #: tresorwart/fremdquellen.py:826
 msgid "GNOME-Schlüsselbund"
 msgstr ""
@@ -1073,478 +1141,486 @@ msgid "In Tresor übernommen"
 msgstr ""
 
 #. Übersetzer: Gruppen-Überschriften der Liste („Prüfen“ = bitte ansehen)
-#: tresorwart/fenster.py:38 tresorwart/fenster.py:41 tresorwart/fenster.py:1242
-#: tresorwart/pruefung.py:142
+#: tresorwart/fenster.py:40 tresorwart/fenster.py:43 tresorwart/fenster.py:1298
+#: tresorwart/pruefung.py:171
 msgid "Handlungsbedarf"
 msgstr ""
 
-#: tresorwart/fenster.py:38 tresorwart/fenster.py:41 tresorwart/fenster.py:1243
-#: tresorwart/pruefung.py:142
+#: tresorwart/fenster.py:40 tresorwart/fenster.py:43 tresorwart/fenster.py:1299
+#: tresorwart/pruefung.py:171
 msgid "In Ordnung"
 msgstr ""
 
-#: tresorwart/fenster.py:38 tresorwart/pruefung.py:142
+#: tresorwart/fenster.py:40 tresorwart/pruefung.py:171
 msgid "Ohne Passwort"
 msgstr ""
 
-#: tresorwart/fenster.py:38 tresorwart/fenster.py:41 tresorwart/fenster.py:1242
-#: tresorwart/pruefung.py:142
+#: tresorwart/fenster.py:40 tresorwart/fenster.py:43 tresorwart/fenster.py:1298
+#: tresorwart/pruefung.py:171
 msgid "Prüfen"
 msgstr ""
 
-#: tresorwart/fenster.py:39
+#: tresorwart/fenster.py:41
 msgid "Hinweis"
 msgstr ""
 
 #. Übersetzer: Filter in der Liste, zeigt alle Einträge
-#: tresorwart/fenster.py:41
+#: tresorwart/fenster.py:43
 msgid "Alle"
 msgstr ""
 
-#: tresorwart/fenster.py:42
+#: tresorwart/fenster.py:44
 msgid "2FA / Passkey möglich"
 msgstr ""
 
-#: tresorwart/fenster.py:44
+#: tresorwart/fenster.py:44 tresorwart/fenster.py:1314
+msgid "Doppelte Einträge"
+msgstr ""
+
+#: tresorwart/fenster.py:46
 msgid "normal"
 msgstr ""
 
 #. Übersetzer: Wichtigkeit eines Kontos
-#: tresorwart/fenster.py:44
+#: tresorwart/fenster.py:46
 msgid "sehr wichtig"
 msgstr ""
 
-#: tresorwart/fenster.py:44
+#: tresorwart/fenster.py:46
 msgid "wichtig"
 msgstr ""
 
-#: tresorwart/fenster.py:136
+#: tresorwart/fenster.py:145
 msgid "Neu prüfen"
 msgstr ""
 
-#: tresorwart/fenster.py:137
+#: tresorwart/fenster.py:146
 msgid "Über Tresorwart"
 msgstr ""
 
-#: tresorwart/fenster.py:138
+#: tresorwart/fenster.py:147
 msgid "Menü"
 msgstr ""
 
-#: tresorwart/fenster.py:143
+#: tresorwart/fenster.py:152
 msgid "Starte …"
 msgstr ""
 
-#: tresorwart/fenster.py:151
+#: tresorwart/fenster.py:160
 msgid "Bitwarden-CLI fehlt"
 msgstr ""
 
-#: tresorwart/fenster.py:152
+#: tresorwart/fenster.py:161
 msgid ""
 "Tresorwart braucht die offizielle Bitwarden-CLI »bw«.\n"
 "Installieren mit:  sudo pacman -S bitwarden-cli"
 msgstr ""
 
-#: tresorwart/fenster.py:154
+#: tresorwart/fenster.py:163
 msgid "Nochmal versuchen"
 msgstr ""
 
-#: tresorwart/fenster.py:167
+#: tresorwart/fenster.py:176
 msgid "Konten"
 msgstr ""
 
-#: tresorwart/fenster.py:173 tresorwart/fenster.py:616
+#: tresorwart/fenster.py:182 tresorwart/fenster.py:641
 msgid "Tresor gesperrt"
 msgstr ""
 
-#: tresorwart/fenster.py:178
+#: tresorwart/fenster.py:187
 msgid "Anbieter"
 msgstr ""
 
-#: tresorwart/fenster.py:178
+#: tresorwart/fenster.py:187
 #, python-brace-format
 msgid "Vaultwarden: „{anbieter}“"
 msgstr ""
 
-#: tresorwart/fenster.py:179
+#: tresorwart/fenster.py:188
 msgid "Server-Adresse"
 msgstr ""
 
-#: tresorwart/fenster.py:180
+#: tresorwart/fenster.py:189
 msgid "Anmeldung"
 msgstr ""
 
-#: tresorwart/fenster.py:180
+#: tresorwart/fenster.py:189
 msgid "zweiter Faktor, falls eingerichtet"
 msgstr ""
 
-#: tresorwart/fenster.py:181 tresorwart/wichtigkeit.py:9
+#: tresorwart/fenster.py:190 tresorwart/wichtigkeit.py:9
 #: tresorwart/wichtigkeit.py:19 tresorwart/wichtigkeit.py:20
 #: tresorwart/wichtigkeit.py:21 tresorwart/wichtigkeit.py:22
 #: tresorwart/wichtigkeit.py:23
 msgid "E-Mail"
 msgstr ""
 
-#: tresorwart/fenster.py:182
+#: tresorwart/fenster.py:191
 msgid "KeePass-Datei (.kdbx)"
 msgstr ""
 
-#: tresorwart/fenster.py:183
+#: tresorwart/fenster.py:192
 msgid "Schlüsseldatei (optional)"
 msgstr ""
 
-#: tresorwart/fenster.py:184
+#: tresorwart/fenster.py:193
 msgid "KeePass-Datei wählen"
 msgstr ""
 
-#: tresorwart/fenster.py:185
+#: tresorwart/fenster.py:194
 msgid "Schlüsseldatei wählen"
 msgstr ""
 
-#: tresorwart/fenster.py:190
+#: tresorwart/fenster.py:199
 msgid "Profil"
 msgstr ""
 
-#: tresorwart/fenster.py:192
+#: tresorwart/fenster.py:201
 msgid "API-Schlüssel: client_id"
 msgstr ""
 
-#: tresorwart/fenster.py:193
+#: tresorwart/fenster.py:202
 msgid "API-Schlüssel: client_secret"
 msgstr ""
 
-#: tresorwart/fenster.py:194
+#: tresorwart/fenster.py:203
 msgid "Erweitert"
 msgstr ""
 
-#: tresorwart/fenster.py:195
+#: tresorwart/fenster.py:204
 msgid "Name des Kontos (optional)"
 msgstr ""
 
-#: tresorwart/fenster.py:196
+#: tresorwart/fenster.py:205
 msgid "Eigene Zertifizierungsstelle (Datei, optional)"
 msgstr ""
 
-#: tresorwart/fenster.py:198
+#: tresorwart/fenster.py:207
 msgid "Datei wählen"
 msgstr ""
 
-#: tresorwart/fenster.py:199
+#: tresorwart/fenster.py:208
 msgid "Zertifizierungsstelle wählen (PEM)"
 msgstr ""
 
-#: tresorwart/fenster.py:212 tresorwart/fenster.py:458
+#: tresorwart/fenster.py:221 tresorwart/fenster.py:483
 msgid "Hauptpasswort"
 msgstr ""
 
-#: tresorwart/fenster.py:213 tresorwart/fenster.py:470
+#: tresorwart/fenster.py:222 tresorwart/fenster.py:495
 msgid "2FA-Code"
 msgstr ""
 
-#: tresorwart/fenster.py:223 tresorwart/fenster.py:640
+#: tresorwart/fenster.py:232 tresorwart/fenster.py:665
 msgid "Entsperren"
 msgstr ""
 
-#: tresorwart/fenster.py:233
+#: tresorwart/fenster.py:242
 msgid "Verbindung"
 msgstr ""
 
-#: tresorwart/fenster.py:234 tresorwart/fenster.py:632
+#: tresorwart/fenster.py:243 tresorwart/fenster.py:657
 msgid "Server"
 msgstr ""
 
-#: tresorwart/fenster.py:235 tresorwart/fenster.py:634
+#: tresorwart/fenster.py:244 tresorwart/fenster.py:659
 msgid "Konto"
 msgstr ""
 
-#: tresorwart/fenster.py:236 tresorwart/fenster.py:661
+#: tresorwart/fenster.py:245 tresorwart/fenster.py:686
 msgid "Abmelden"
 msgstr ""
 
-#: tresorwart/fenster.py:237
+#: tresorwart/fenster.py:246
 msgid "Neu anmelden, z. B. mit anderem Server"
 msgstr ""
 
-#: tresorwart/fenster.py:245
+#: tresorwart/fenster.py:254
 msgid "Konto aus Tresorwart entfernen"
 msgstr ""
 
-#: tresorwart/fenster.py:250
+#: tresorwart/fenster.py:259
 msgid "Lokale Bitwarden-Kopie löschen"
 msgstr ""
 
-#: tresorwart/fenster.py:265
+#: tresorwart/fenster.py:274
 msgid "Jetzt sperren"
 msgstr ""
 
-#: tresorwart/fenster.py:266
+#: tresorwart/fenster.py:275
 msgid "Von Hand gesperrt"
 msgstr ""
 
-#: tresorwart/fenster.py:270
+#: tresorwart/fenster.py:279
 msgid "Andere Speicher abgleichen (Browser, Schlüsselbund)"
 msgstr ""
 
-#: tresorwart/fenster.py:277
+#: tresorwart/fenster.py:286
 msgid "Suchen"
 msgstr ""
 
-#: tresorwart/fenster.py:286
+#: tresorwart/fenster.py:295
 msgid "Sortierung"
 msgstr ""
 
-#: tresorwart/fenster.py:297
+#: tresorwart/fenster.py:306
 msgid "Nichts gefunden"
 msgstr ""
 
-#: tresorwart/fenster.py:303
+#: tresorwart/fenster.py:312
 msgid "Einträge"
 msgstr ""
 
-#: tresorwart/fenster.py:307 tresorwart/fenster.py:313
-#: tresorwart/fenster.py:1068 tresorwart/fenster.py:1236
-#: tresorwart/fenster.py:1237
+#: tresorwart/fenster.py:316 tresorwart/fenster.py:335
+#: tresorwart/fenster.py:1108 tresorwart/fenster.py:1290
+#: tresorwart/fenster.py:1291
 msgid "Übersicht"
 msgstr ""
 
-#: tresorwart/fenster.py:350
+#: tresorwart/fenster.py:321
+msgid "Zur Übersicht (Esc)"
+msgstr ""
+
+#: tresorwart/fenster.py:375
 msgid ""
 "Für Bitwarden/Vaultwarden fehlt die Bitwarden-CLI »bw« (sudo pacman -S "
 "bitwarden-cli). KeePass-Dateien gehen ohne."
 msgstr ""
 
-#: tresorwart/fenster.py:355
+#: tresorwart/fenster.py:380
 msgid "bw startet nicht"
 msgstr ""
 
-#: tresorwart/fenster.py:381
+#: tresorwart/fenster.py:406
 msgid "Demo"
 msgstr ""
 
-#: tresorwart/fenster.py:382
+#: tresorwart/fenster.py:407
 msgid "erfundene Einträge"
 msgstr ""
 
-#: tresorwart/fenster.py:442
+#: tresorwart/fenster.py:467
 msgid "(kein Profil mit Passwörtern gefunden)"
 msgstr ""
 
-#: tresorwart/fenster.py:457
+#: tresorwart/fenster.py:482
 msgid "Firefox-Hauptpasswort (leer lassen, falls keins)"
 msgstr ""
 
-#: tresorwart/fenster.py:468
+#: tresorwart/fenster.py:493
 msgid "Code aus der Authenticator-App"
 msgstr ""
 
-#: tresorwart/fenster.py:469
+#: tresorwart/fenster.py:494
 msgid "Code aus der E-Mail (leer = Code anfordern)"
 msgstr ""
 
-#: tresorwart/fenster.py:470
+#: tresorwart/fenster.py:495
 msgid "YubiKey: Feld wählen, Taste berühren"
 msgstr ""
 
-#: tresorwart/fenster.py:474
+#: tresorwart/fenster.py:499
 msgid ""
 "Tresorwart liest das Profil; geschrieben wird nur nach Bestätigung und nur "
 "bei geschlossenem Browser."
 msgstr ""
 
-#: tresorwart/fenster.py:476
+#: tresorwart/fenster.py:501
 msgid ""
 "Tresorwart liest die Passwörter im Schlüsselbund; angelegt werden nur Web-"
 "Formular-Passwörter."
 msgstr ""
 
-#: tresorwart/fenster.py:479
+#: tresorwart/fenster.py:504
 msgid ""
 "Ohne eigenes Passwort: geschützt nur durch die Anmeldung am Rechner und die "
 "Sperre von Tresorwart."
 msgstr ""
 
-#: tresorwart/fenster.py:482
+#: tresorwart/fenster.py:507
 msgid ""
 "Tresorwart liest die Datei nur. Dateien mit YubiKey-Challenge-Response gehen "
 "noch nicht."
 msgstr ""
 
-#: tresorwart/fenster.py:485
+#: tresorwart/fenster.py:510
 msgid ""
 "Den API-Schlüssel gibt es im Web-Tresor unter Einstellungen → Sicherheit → "
 "Schlüssel. Er ersetzt nur die Anmeldung – entsperrt wird weiter mit dem "
 "Hauptpasswort."
 msgstr ""
 
-#: tresorwart/fenster.py:488
+#: tresorwart/fenster.py:513
 msgid ""
 "Zweiter Faktor nur per Passkey oder Sicherheitsschlüssel (FIDO2)? Den kann "
 "die Bitwarden-CLI nicht abfragen – dann „API-Schlüssel“ wählen."
 msgstr ""
 
-#: tresorwart/fenster.py:507
+#: tresorwart/fenster.py:532
 msgid "Konto hinzufügen …"
 msgstr ""
 
-#: tresorwart/fenster.py:556
+#: tresorwart/fenster.py:581
 msgid ""
 "Die übrig gebliebene lokale Kopie des früheren Bitwarden-Kontos wird "
 "mitgelöscht – der Tresor auf dem Server bleibt erhalten."
 msgstr ""
 
-#: tresorwart/fenster.py:558
+#: tresorwart/fenster.py:583
 #, python-brace-format
 msgid "„{titel}“ entfernen?"
 msgstr ""
 
-#: tresorwart/fenster.py:559
+#: tresorwart/fenster.py:584
 msgid ""
 "Tresorwart vergisst dieses Konto. Die KeePass-Datei selbst bleibt "
 "unverändert."
 msgstr ""
 
-#: tresorwart/fenster.py:561
+#: tresorwart/fenster.py:586
 msgid ""
 "Tresorwart vergisst dieses Konto. Browser-Profil bzw. Schlüsselbund bleiben "
 "unverändert."
 msgstr ""
 
-#: tresorwart/fenster.py:563
+#: tresorwart/fenster.py:588
 msgid ""
 "Tresorwart meldet das Konto ab und löscht seine Einstellungen und lokalen "
 "Daten. Der Tresor auf dem Server bleibt unverändert."
 msgstr ""
 
 #. Übersetzer: Knopf, entfernt das Konto aus Tresorwart
-#: tresorwart/fenster.py:567
+#: tresorwart/fenster.py:592
 msgid "Entfernen"
 msgstr ""
 
-#: tresorwart/fenster.py:589
+#: tresorwart/fenster.py:614
 #, python-brace-format
 msgid "„{titel}“ entfernt"
 msgstr ""
 
-#: tresorwart/fenster.py:593
+#: tresorwart/fenster.py:618
 msgid "Entfernen fehlgeschlagen"
 msgstr ""
 
-#: tresorwart/fenster.py:609
+#: tresorwart/fenster.py:634
 msgid "Konto einrichten"
 msgstr ""
 
-#: tresorwart/fenster.py:610
+#: tresorwart/fenster.py:635
 msgid "Anbieter wählen und einmalig anmelden. Tresorwart liest nur."
 msgstr ""
 
 #. Übersetzer: Knopf, meldet beim Server an
-#: tresorwart/fenster.py:612
+#: tresorwart/fenster.py:637
 msgid "Anmelden"
 msgstr ""
 
-#: tresorwart/fenster.py:619
+#: tresorwart/fenster.py:644
 msgid "Speicher"
 msgstr ""
 
-#: tresorwart/fenster.py:624
+#: tresorwart/fenster.py:649
 msgid "Datei"
 msgstr ""
 
-#: tresorwart/fenster.py:626
+#: tresorwart/fenster.py:651
 msgid "Schlüsseldatei"
 msgstr ""
 
 #. Übersetzer: Knopf, öffnet den Browser-Speicher bzw. Schlüsselbund
-#: tresorwart/fenster.py:639
+#: tresorwart/fenster.py:664
 msgid "Öffnen"
 msgstr ""
 
-#: tresorwart/fenster.py:657
+#: tresorwart/fenster.py:682
 msgid "Abmelden?"
 msgstr ""
 
-#: tresorwart/fenster.py:658
+#: tresorwart/fenster.py:683
 msgid ""
 "Das Konto vergisst Anmeldung und Server. Danach neu anmelden – mit "
 "Hauptpasswort und ggf. 2FA. Der Tresor auf dem Server bleibt unverändert."
 msgstr ""
 
-#: tresorwart/fenster.py:677
+#: tresorwart/fenster.py:702
 msgid "Abmelden fehlgeschlagen"
 msgstr ""
 
-#: tresorwart/fenster.py:745
+#: tresorwart/fenster.py:770
 msgid "Entsperren fehlgeschlagen"
 msgstr ""
 
-#: tresorwart/fenster.py:749
+#: tresorwart/fenster.py:774
 msgid ""
 "Der Code ist per E-Mail unterwegs. Code eintragen, Hauptpasswort erneut "
 "eingeben und nochmal „Anmelden“."
 msgstr ""
 
-#: tresorwart/fenster.py:752
+#: tresorwart/fenster.py:777
 msgid "Bitte den 2FA-Code eintragen."
 msgstr ""
 
-#: tresorwart/fenster.py:754
+#: tresorwart/fenster.py:779
 msgid ""
 "Der Server verlangt einen Code: bei „Anmeldung“ das 2FA-Verfahren wählen. "
 "Verlangt Bitwarden eine Bestätigung des neuen Geräts per E-Mail, geht das "
 "nur mit „API-Schlüssel“."
 msgstr ""
 
-#: tresorwart/fenster.py:758
+#: tresorwart/fenster.py:783
 msgid "2FA-Code falsch oder abgelaufen"
 msgstr ""
 
-#: tresorwart/fenster.py:760
+#: tresorwart/fenster.py:785
 msgid "API-Schlüssel (client_id/client_secret) falsch"
 msgstr ""
 
-#: tresorwart/fenster.py:762
+#: tresorwart/fenster.py:787
 msgid "E-Mail oder Hauptpasswort falsch"
 msgstr ""
 
-#: tresorwart/fenster.py:763
+#: tresorwart/fenster.py:788
 msgid "Hauptpasswort falsch"
 msgstr ""
 
-#: tresorwart/fenster.py:766
+#: tresorwart/fenster.py:791
 msgid ""
 "Zertifikat des Servers wird nicht anerkannt. Bei eigener "
 "Zertifizierungsstelle unter „Erweitert“ die CA-Datei angeben."
 msgstr ""
 
-#: tresorwart/fenster.py:769
+#: tresorwart/fenster.py:794
 msgid "Server nicht erreichbar – Adresse und Netz prüfen."
 msgstr ""
 
-#: tresorwart/fenster.py:784
+#: tresorwart/fenster.py:809
 msgid "Kein Browser-Profil mit gespeicherten Passwörtern gefunden"
 msgstr ""
 
-#: tresorwart/fenster.py:793 tresorwart/keepass.py:183
+#: tresorwart/fenster.py:818 tresorwart/keepass.py:183
 #: tresorwart/keepass.py:215
 msgid "KeePass-Datei nicht gefunden"
 msgstr ""
 
-#: tresorwart/fenster.py:796 tresorwart/keepass.py:185
+#: tresorwart/fenster.py:821 tresorwart/keepass.py:185
 msgid "Schlüsseldatei nicht gefunden"
 msgstr ""
 
-#: tresorwart/fenster.py:806
+#: tresorwart/fenster.py:831
 msgid "E-Mail-Adresse fehlt"
 msgstr ""
 
-#: tresorwart/fenster.py:809
+#: tresorwart/fenster.py:834
 msgid "client_id und client_secret eintragen"
 msgstr ""
 
-#: tresorwart/fenster.py:812
+#: tresorwart/fenster.py:837
 msgid "Datei der Zertifizierungsstelle nicht gefunden"
 msgstr ""
 
-#: tresorwart/fenster.py:885
+#: tresorwart/fenster.py:910
 #, python-brace-format
 msgid ""
 "Auf diesem Rechner liegt noch die lokale, verschlüsselte Kopie des früheren "
@@ -1552,315 +1628,331 @@ msgid ""
 "Tresors."
 msgstr ""
 
-#: tresorwart/fenster.py:889
+#: tresorwart/fenster.py:914
 msgid ""
 "Auf diesem Rechner liegt noch die lokale, verschlüsselte Kopie des früheren "
 "Bitwarden-Kontos: Server-Einstellung und Zwischenspeicher des Tresors."
 msgstr ""
 
-#: tresorwart/fenster.py:892
+#: tresorwart/fenster.py:917
 msgid "Lokale Bitwarden-Kopie löschen?"
 msgstr ""
 
-#: tresorwart/fenster.py:894
+#: tresorwart/fenster.py:919
 msgid ""
 "Gelöscht wird nur diese lokale Kopie. Der Tresor auf dem Server bleibt "
 "vollständig erhalten – es geht kein Passwort verloren. KeePass-Dateien, "
 "Browserprofile und der Schlüsselbund werden nicht angefasst."
 msgstr ""
 
-#: tresorwart/fenster.py:897
+#: tresorwart/fenster.py:922
 msgid ""
 "Wer das Bitwarden-Konto später wieder nutzt, meldet sich einfach neu an. "
 "Behalten geht auch – löschen lässt sich die Kopie später auf der Sperrseite."
 msgstr ""
 
 #. Übersetzer: Knopf, behält die lokale Kopie
-#: tresorwart/fenster.py:900
+#: tresorwart/fenster.py:925
 msgid "Behalten"
 msgstr ""
 
-#: tresorwart/fenster.py:901
+#: tresorwart/fenster.py:926
 msgid "Lokale Kopie löschen"
 msgstr ""
 
-#: tresorwart/fenster.py:916
+#: tresorwart/fenster.py:941
 msgid "Lokale Kopie nicht gelöscht"
 msgstr ""
 
-#: tresorwart/fenster.py:917
+#: tresorwart/fenster.py:942
 msgid "Lokale Kopie nur teilweise gelöscht"
 msgstr ""
 
-#: tresorwart/fenster.py:919
+#: tresorwart/fenster.py:944
 msgid ""
 "Es wurde nichts gelöscht. Später noch einmal versuchen – über „Lokale "
 "Bitwarden-Kopie löschen“ auf der Sperrseite."
 msgstr ""
 
-#: tresorwart/fenster.py:921
+#: tresorwart/fenster.py:946
 msgid ""
 "Ein Teil der lokalen Kopie ist schon weg, der Rest liegt noch da. Der Tresor "
 "auf dem Server ist davon nicht betroffen. Über „Lokale Bitwarden-Kopie "
 "löschen“ auf der Sperrseite erneut versuchen."
 msgstr ""
 
-#: tresorwart/fenster.py:924
+#: tresorwart/fenster.py:949
 msgid "Verstanden"
 msgstr ""
 
-#: tresorwart/fenster.py:930
+#: tresorwart/fenster.py:955
 msgid ""
 "Lokale Bitwarden-Kopie gelöscht. Der Tresor auf dem Server ist unverändert."
 msgstr ""
 
-#: tresorwart/fenster.py:939
+#: tresorwart/fenster.py:964
 #, python-brace-format
 msgid "Löschen fehlgeschlagen ({fehlerart})."
 msgstr ""
 
-#: tresorwart/fenster.py:973
+#: tresorwart/fenster.py:998
 msgid "Lese Tresor …"
 msgstr ""
 
-#: tresorwart/fenster.py:1015
+#: tresorwart/fenster.py:1030
+#, python-brace-format
+msgid "{n} Eintrag ließ sich nicht lesen und fehlt in der Liste"
+msgid_plural "{n} Einträge ließen sich nicht lesen und fehlen in der Liste"
+msgstr[0] ""
+msgstr[1] ""
+
+#: tresorwart/fenster.py:1053
 msgid "Neu einlesen fehlgeschlagen – letzter Stand"
 msgstr ""
 
-#: tresorwart/fenster.py:1016
+#: tresorwart/fenster.py:1054
 msgid "Abgleich mit dem Server fehlgeschlagen – lokaler Stand"
 msgstr ""
 
-#: tresorwart/fenster.py:1035 tresorwart/pruefung.py:56
+#: tresorwart/fenster.py:1075 tresorwart/pruefung.py:64
 msgid "Leck-Prüfung fehlgeschlagen (kein Netz?)"
 msgstr ""
 
-#: tresorwart/fenster.py:1040
+#: tresorwart/fenster.py:1080
 #, python-brace-format
 msgid "Lesen fehlgeschlagen: {fehler}"
 msgstr ""
 
-#: tresorwart/fenster.py:1041
+#: tresorwart/fenster.py:1081
 msgid "Lesen fehlgeschlagen"
 msgstr ""
 
-#: tresorwart/fenster.py:1050
+#: tresorwart/fenster.py:1090
 msgid "Prüfe neu …"
 msgstr ""
 
-#: tresorwart/fenster.py:1077
+#: tresorwart/fenster.py:1119
 #, python-brace-format
 msgid "Automatisch gesperrt: {grund}"
 msgstr ""
 
-#: tresorwart/fenster.py:1123 tresorwart/fenster.py:1277
+#: tresorwart/fenster.py:1165 tresorwart/fenster.py:1334
 msgid "(ohne Namen)"
 msgstr ""
 
-#: tresorwart/fenster.py:1132
+#: tresorwart/fenster.py:1174
 #, python-brace-format
 msgid "Sehr wichtig: {grund}"
 msgstr ""
 
-#: tresorwart/fenster.py:1197
+#: tresorwart/fenster.py:1240
 #, python-brace-format
 msgid "{n} gelb"
 msgstr ""
 
-#: tresorwart/fenster.py:1197
+#: tresorwart/fenster.py:1240
 #, python-brace-format
 msgid "{n} rot"
 msgstr ""
 
-#: tresorwart/fenster.py:1198
+#: tresorwart/fenster.py:1241
 #, python-brace-format
 msgid "{n} grün"
 msgstr ""
 
-#: tresorwart/fenster.py:1202
+#: tresorwart/fenster.py:1245
 msgid "zxcvbn fehlt – Stärke nur grob geschätzt"
 msgstr ""
 
-#: tresorwart/fenster.py:1240
+#: tresorwart/fenster.py:1296
 msgid "Zustand des Tresors"
 msgstr ""
 
-#: tresorwart/fenster.py:1255
+#: tresorwart/fenster.py:1311
 msgid "Was ist zu tun?"
 msgstr ""
 
-#: tresorwart/fenster.py:1256
+#: tresorwart/fenster.py:1312
 msgid "Passwörter in Datenlecks"
 msgstr ""
 
-#: tresorwart/fenster.py:1256
+#: tresorwart/fenster.py:1312
 msgid "sofort ändern"
 msgstr ""
 
-#: tresorwart/fenster.py:1257
+#: tresorwart/fenster.py:1313
 msgid "Mehrfach genutzte Passwörter"
 msgstr ""
 
-#: tresorwart/fenster.py:1257
+#: tresorwart/fenster.py:1313
 msgid "ein Leck öffnet mehrere Konten"
 msgstr ""
 
-#: tresorwart/fenster.py:1258
+#: tresorwart/fenster.py:1314
+msgid "gleiche Seite, gleicher Benutzer"
+msgstr ""
+
+#: tresorwart/fenster.py:1315
 msgid "Schwache Passwörter"
 msgstr ""
 
-#: tresorwart/fenster.py:1258
+#: tresorwart/fenster.py:1315
 msgid "leicht zu erraten"
 msgstr ""
 
-#: tresorwart/fenster.py:1259
+#: tresorwart/fenster.py:1316
 msgid "2FA möglich, aber nicht im Tresor"
 msgstr ""
 
-#: tresorwart/fenster.py:1259
+#: tresorwart/fenster.py:1316
 msgid "wichtige Konten zuerst"
 msgstr ""
 
-#: tresorwart/fenster.py:1260
+#: tresorwart/fenster.py:1317
 msgid "Lange nicht geändert"
 msgstr ""
 
-#: tresorwart/fenster.py:1260
+#: tresorwart/fenster.py:1317
 msgid "über ein Jahr alt"
 msgstr ""
 
-#: tresorwart/fenster.py:1261
+#: tresorwart/fenster.py:1318
 msgid "Unverschlüsselte Adressen"
 msgstr ""
 
-#: tresorwart/fenster.py:1261
+#: tresorwart/fenster.py:1318
 msgid "http statt https"
 msgstr ""
 
-#: tresorwart/fenster.py:1262
+#: tresorwart/fenster.py:1319
 msgid "Passkey möglich"
 msgstr ""
 
-#: tresorwart/fenster.py:1262
+#: tresorwart/fenster.py:1319
 msgid "bequemer und sicherer als Passwort"
 msgstr ""
 
-#: tresorwart/fenster.py:1269
+#: tresorwart/fenster.py:1326
 msgid "Keine Einträge"
 msgstr ""
 
-#: tresorwart/fenster.py:1271
+#: tresorwart/fenster.py:1328
 msgid ""
 "2FA- und Passkey-Daten: 2FA Directory (2fa.directory) von 2factorauth. "
 "Lecks: Have I Been Pwned (nur 5 Zeichen des Hashes werden gesendet)."
 msgstr ""
 
-#: tresorwart/fenster.py:1278
+#: tresorwart/fenster.py:1335
 msgid "Eintrag"
 msgstr ""
 
-#: tresorwart/fenster.py:1283
+#: tresorwart/fenster.py:1342
 #, python-brace-format
 msgid "Wichtigkeit: {stufe} ({grund})"
 msgstr ""
 
-#: tresorwart/fenster.py:1284
+#: tresorwart/fenster.py:1343
 #, python-brace-format
 msgid "Wichtigkeit: {stufe}"
 msgstr ""
 
-#: tresorwart/fenster.py:1290
+#: tresorwart/fenster.py:1349
 msgid "Befunde"
 msgstr ""
 
-#: tresorwart/fenster.py:1292
+#: tresorwart/fenster.py:1351
 msgid "Keine Auffälligkeiten"
 msgstr ""
 
-#: tresorwart/fenster.py:1297
+#: tresorwart/fenster.py:1356
 msgid "Anleitung"
 msgstr ""
 
-#: tresorwart/fenster.py:1303
+#: tresorwart/fenster.py:1362
 msgid "Aktionen"
 msgstr ""
 
-#: tresorwart/fenster.py:1305
+#: tresorwart/fenster.py:1364
 msgid "Passwort ändern"
 msgstr ""
 
-#: tresorwart/fenster.py:1309
+#: tresorwart/fenster.py:1368
 msgid "Startseite öffnen"
 msgstr ""
 
-#: tresorwart/fenster.py:1314
+#. Übersetzer: Knopf, führt doppelte Einträge (gleiche Seite, gleicher Benutzer) zusammen
+#: tresorwart/fenster.py:1375
+msgid "Doppelte Einträge zusammenführen …"
+msgstr ""
+
+#: tresorwart/fenster.py:1380
 msgid "2FA ist außerhalb des Tresors aktiv"
 msgstr ""
 
-#: tresorwart/fenster.py:1315
+#: tresorwart/fenster.py:1381
 msgid "z. B. per SMS oder eigener App – Hinweis ausblenden"
 msgstr ""
 
-#: tresorwart/fenster.py:1321
+#: tresorwart/fenster.py:1387
 #, python-brace-format
 msgid ""
 "Öffnet {adresse} und legt ein neues Zufallspasswort für {sekunden} s in die "
 "Zwischenablage."
 msgstr ""
 
-#: tresorwart/fenster.py:1324
+#: tresorwart/fenster.py:1390
 msgid "Keine öffentliche Web-Adresse hinterlegt."
 msgstr ""
 
-#: tresorwart/fenster.py:1327
+#: tresorwart/fenster.py:1393
 msgid "Details"
 msgstr ""
 
-#: tresorwart/fenster.py:1328
+#: tresorwart/fenster.py:1394
 msgid "Benutzer"
 msgstr ""
 
-#: tresorwart/fenster.py:1330
+#: tresorwart/fenster.py:1396
 msgid "Adresse"
 msgstr ""
 
-#: tresorwart/fenster.py:1334
+#: tresorwart/fenster.py:1400
 msgid "Passwort geändert"
 msgstr ""
 
-#: tresorwart/fenster.py:1335
+#: tresorwart/fenster.py:1401
 msgid "{datum:%d.%m.%Y} (vor {tage} Tag)"
 msgid_plural "{datum:%d.%m.%Y} (vor {tage} Tagen)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/fenster.py:1338
+#: tresorwart/fenster.py:1404
 msgid "Stärke"
 msgstr ""
 
 #. Übersetzer: „ja“/„nein“ = Wert in den Details (ist im Tresor hinterlegt oder nicht)
-#: tresorwart/fenster.py:1340
+#: tresorwart/fenster.py:1406
 msgid "2FA im Tresor"
 msgstr ""
 
-#: tresorwart/fenster.py:1340
+#: tresorwart/fenster.py:1406
 msgid "TOTP hinterlegt"
 msgstr ""
 
-#: tresorwart/fenster.py:1340 tresorwart/fenster.py:1342
+#: tresorwart/fenster.py:1406 tresorwart/fenster.py:1408
 msgid "nein"
 msgstr ""
 
 #. Übersetzer: „ja“/„nein“ = Wert in den Details (ist im Tresor hinterlegt oder nicht)
-#: tresorwart/fenster.py:1342
+#: tresorwart/fenster.py:1408
 msgid "Passkey im Tresor"
 msgstr ""
 
-#: tresorwart/fenster.py:1342
+#: tresorwart/fenster.py:1408
 msgid "ja"
 msgstr ""
 
-#: tresorwart/fenster.py:1363
+#: tresorwart/fenster.py:1429
 #, python-brace-format
 msgid ""
 "Neues Passwort in der Zwischenablage – wird in {sekunden} s gelöscht. Nach "
@@ -1868,7 +1960,7 @@ msgid ""
 msgstr ""
 
 #. Übersetzer: Knopf im Hinweis, öffnet die Startseite des Kontos
-#: tresorwart/fenster.py:1367
+#: tresorwart/fenster.py:1433
 msgid "Startseite"
 msgstr ""
 
@@ -2295,141 +2387,155 @@ msgstr ""
 msgid "zu kurz"
 msgstr ""
 
-#: tresorwart/pruefung.py:21
+#: tresorwart/pruefung.py:22
 msgid "gut"
 msgstr ""
 
-#: tresorwart/pruefung.py:21
+#: tresorwart/pruefung.py:22
 msgid "mittel"
 msgstr ""
 
-#: tresorwart/pruefung.py:21
+#: tresorwart/pruefung.py:22
 msgid "schwach"
 msgstr ""
 
 #. Übersetzer: Passwortstärke
-#: tresorwart/pruefung.py:21
+#: tresorwart/pruefung.py:22
 msgid "sehr schwach"
 msgstr ""
 
-#: tresorwart/pruefung.py:21
+#: tresorwart/pruefung.py:22
 msgid "stark"
 msgstr ""
 
-#: tresorwart/pruefung.py:22
+#: tresorwart/pruefung.py:23
 msgid "Passwort schwach"
 msgstr ""
 
-#: tresorwart/pruefung.py:22
+#: tresorwart/pruefung.py:23
 msgid "Passwort sehr schwach"
 msgstr ""
 
-#: tresorwart/pruefung.py:37
+#: tresorwart/pruefung.py:38
 #, python-brace-format
 msgid "Passwort seit {n} Jahr nicht geändert"
 msgid_plural "Passwort seit {n} Jahren nicht geändert"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/pruefung.py:40
+#: tresorwart/pruefung.py:41
 msgid "Passwort seit über einem Jahr nicht geändert"
 msgstr ""
 
-#: tresorwart/pruefung.py:42
+#: tresorwart/pruefung.py:43
 #, python-brace-format
 msgid "Passwort seit {n} Monat nicht geändert"
 msgid_plural "Passwort seit {n} Monaten nicht geändert"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/pruefung.py:51
+#: tresorwart/pruefung.py:54
+#, python-brace-format
+msgid "Doppelter Eintrag: {n} Eintrag für {seite} mit diesem Benutzer"
+msgid_plural "Doppelter Eintrag: {n} Einträge für {seite} mit diesem Benutzer"
+msgstr[0] ""
+msgstr[1] ""
+
+#: tresorwart/pruefung.py:59
 msgid "Kein Passwort hinterlegt"
 msgstr ""
 
-#: tresorwart/pruefung.py:59
+#: tresorwart/pruefung.py:67
 #, python-brace-format
 msgid "Passwort steht {anzahl}-mal in bekannten Datenlecks"
 msgid_plural "Passwort steht {anzahl}-mal in bekannten Datenlecks"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/pruefung.py:65
+#: tresorwart/pruefung.py:73
 msgid "Passwort nur mittelstark"
 msgstr ""
 
-#: tresorwart/pruefung.py:68
+#: tresorwart/pruefung.py:76
 #, python-brace-format
 msgid "Gleiches Passwort in {n} Eintrag"
 msgid_plural "Gleiches Passwort in {n} Einträgen"
 msgstr[0] ""
 msgstr[1] ""
 
-#: tresorwart/pruefung.py:84
+#: tresorwart/pruefung.py:92
 #, python-brace-format
 msgid "Unverschlüsselte Adresse im Heimnetz ({host})"
 msgstr ""
 
-#: tresorwart/pruefung.py:86
+#: tresorwart/pruefung.py:94
 #, python-brace-format
 msgid "Unverschlüsselte Adresse: http://{host}"
 msgstr ""
 
-#: tresorwart/pruefung.py:99
+#: tresorwart/pruefung.py:107
 #, python-brace-format
 msgid "2FA möglich ({methoden}), im Tresor kein TOTP"
 msgstr ""
 
-#: tresorwart/pruefung.py:103
+#: tresorwart/pruefung.py:111
 msgid "Passkey möglich (statt Passwort), keiner im Tresor"
 msgstr ""
 
-#: tresorwart/pruefung.py:104
+#: tresorwart/pruefung.py:112
 msgid "Passkey möglich (als zweiter Faktor), keiner im Tresor"
 msgstr ""
 
-#: tresorwart/pruefung.py:135
+#: tresorwart/pruefung.py:164
 msgid "Dringlichkeit"
 msgstr ""
 
-#: tresorwart/pruefung.py:136
+#: tresorwart/pruefung.py:165
 msgid "Nach Seite"
 msgstr ""
 
-#: tresorwart/pruefung.py:137
+#: tresorwart/pruefung.py:166
 msgid "Name A–Z"
 msgstr ""
 
-#: tresorwart/pruefung.py:138
+#: tresorwart/pruefung.py:167
 msgid "Älteste Passwörter zuerst"
 msgstr ""
 
-#: tresorwart/pruefung.py:139
+#: tresorwart/pruefung.py:168
 msgid "Zuletzt geändert zuerst"
 msgstr ""
 
-#: tresorwart/pruefung.py:155
+#: tresorwart/pruefung.py:184
 msgid "Datum unbekannt"
 msgstr ""
 
-#: tresorwart/pruefung.py:157
+#: tresorwart/pruefung.py:186
 msgid "1–3 Jahre"
 msgstr ""
 
-#: tresorwart/pruefung.py:157
+#: tresorwart/pruefung.py:186
 msgid "Letzter Monat"
 msgstr ""
 
-#: tresorwart/pruefung.py:157
+#: tresorwart/pruefung.py:186
 msgid "Letztes Jahr"
 msgstr ""
 
-#: tresorwart/pruefung.py:158 tresorwart/pruefung.py:161
+#: tresorwart/pruefung.py:187 tresorwart/pruefung.py:190
 msgid "Älter als 3 Jahre"
 msgstr ""
 
-#: tresorwart/pruefung.py:189
+#: tresorwart/pruefung.py:230
 msgid "Ohne Adresse"
 msgstr ""
+
+#: tresorwart/pruefung.py:233
+#, python-brace-format
+msgid "{seite} · {n} Eintrag"
+msgid_plural "{seite} · {n} Einträge"
+msgstr[0] ""
+msgstr[1] ""
 
 #: tresorwart/schreiben.py:77
 #, python-brace-format
