@@ -1,0 +1,80 @@
+# Release: beim Push eines Tags v* das Paket zweimal bauen, Gleichheit prüfen, Herkunft
+# bescheinigen (Build Provenance) und Paket + SHA256SUMS an das GitHub-Release hängen.
+# EN: on tag push: build twice, check reproducibility, attest provenance, publish the release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  bauen:
+    name: Build (reproducible)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write       # Signatur der Bescheinigung (Sigstore) / attestation signing
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned build tools
+        run: python -m pip install --require-hashes --no-deps -r build-requirements.txt
+
+      - name: Check tag matches version and release notes exist
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python -c 'import tresorwart; print(tresorwart.VERSION)')
+          test "$TAG" = "v$version" || { echo "Tag $TAG passt nicht zu Version $version"; exit 1; }
+          test -f "docs/releases/$TAG.md" || { echo "fehlt: docs/releases/$TAG.md"; exit 1; }
+
+      - name: Build twice and compare
+        run: PYTHON=python ./paket-bauen.sh dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  veroeffentlichen:
+    name: Publish GitHub release
+    needs: bauen
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # Release anlegen / create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # 0.x gilt als Vorabversion / 0.x releases are marked as pre-release
+          vorab=""
+          case "$TAG" in v0.*) vorab="--prerelease" ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "Tresorwart ${TAG#v}" \
+            --notes-file "docs/releases/$TAG.md" $vorab

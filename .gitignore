@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 tresorwart/locale/
 docs/PLAN.md
+dist/

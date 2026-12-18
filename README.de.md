@@ -94,6 +94,32 @@ wenn KeePassXC oder ein Sync sie ändert. Papierkorb und Vorlagen zählen nicht 
 (KeePassXC und KeePass 2) und KeePassXC-Passkeys werden erkannt. Dateien mit YubiKey-Challenge-Response
 gehen noch nicht.
 
+## Download prüfen
+
+Jedes Release auf GitHub enthält ein Wheel, das Quellarchiv und `SHA256SUMS`. GitHub Actions baut
+beides zweimal aus dem markierten Commit und veröffentlicht nur, wenn beide Bauläufe Byte für Byte
+gleich sind; dazu kommt eine signierte Herkunftsbescheinigung (wer hat was aus welchem Commit gebaut).
+So prüfst du einen Download:
+
+```sh
+gh release download v0.2.0 -R Styx85/tresorwart
+sha256sum -c SHA256SUMS
+gh attestation verify tresorwart-0.2.0-py3-none-any.whl -R Styx85/tresorwart \
+    --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
+gh attestation verify tresorwart-0.2.0.tar.gz -R Styx85/tresorwart \
+    --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
+```
+
+Selbst nachbauen geht auch: Quellarchiv entpacken (oder das Tag auschecken), die gepinnten Werkzeuge
+mit `pip install --require-hashes --no-deps -r build-requirements.txt` installieren und
+`./paket-bauen.sh` starten – es baut zweimal und gibt dieselben `SHA256SUMS` aus. Releases entstehen
+auf Ubuntu 24.04 mit Python 3.13; ein anderes Python oder zlib (z. B. zlib-ng) kann das Wheel anders
+komprimieren.
+
+Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.2.0-py3-none-any.whl`
+installieren (GTK, libadwaita und PyGObject kommen vom System); am bequemsten bleibt `./install.sh`
+aus dem Repo, weil es auch den Eintrag im App-Menü anlegt.
+
 ## Sicherheit
 
 - **Tresor-Zugriff nur über die offizielle Bitwarden-CLI.** `bw serve` läuft als Kindprozess und ist

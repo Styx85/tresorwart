@@ -92,6 +92,30 @@ KeePassXC or a sync changes it. Recycle bin and templates are not counted. Field
 (KeePassXC and KeePass 2) and KeePassXC passkeys are recognised. Files with YubiKey challenge-response
 are not supported yet.
 
+## Verify a download
+
+Each release on GitHub carries a wheel, the source archive and `SHA256SUMS`. GitHub Actions builds
+them from the tagged commit twice and only publishes if both builds are byte-identical; it also
+signs a build provenance attestation (who built what from which commit). To check a download:
+
+```sh
+gh release download v0.2.0 -R Styx85/tresorwart
+sha256sum -c SHA256SUMS
+gh attestation verify tresorwart-0.2.0-py3-none-any.whl -R Styx85/tresorwart \
+    --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
+gh attestation verify tresorwart-0.2.0.tar.gz -R Styx85/tresorwart \
+    --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
+```
+
+You can rebuild it yourself and compare: unpack the source archive (or check out the tag), install
+the pinned tools with `pip install --require-hashes --no-deps -r build-requirements.txt` and run
+`./paket-bauen.sh` – it builds twice and prints the same `SHA256SUMS`. Releases are built on Ubuntu
+24.04 with Python 3.13; another Python or zlib build (e.g. zlib-ng) can compress the wheel differently.
+
+The wheel works with `pipx install --system-site-packages tresorwart-0.2.0-py3-none-any.whl` (GTK,
+libadwaita and PyGObject come from the system); `./install.sh` from a checkout remains the easiest way
+to get the app menu entry.
+
 ## Security
 
 - **Vault access only through the official Bitwarden CLI.** `bw serve` runs as a child process over a

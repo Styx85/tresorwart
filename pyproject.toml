@@ -1,13 +1,45 @@
+[build-system]
+# Fest gepinnt für reproduzierbare Pakete; die vollständige, gehashte Werkzeugliste steht in
+# build-requirements.txt (Release-Workflow und lokaler Bau nutzen sie mit --no-isolation).
+# EN: pinned for reproducible builds; full hashed tool list in build-requirements.txt.
+requires = ["hatchling==1.33.0", "babel==2.19.0"]
+build-backend = "hatchling.build"
+
 [project]
 name = "tresorwart"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Password health for Bitwarden/Vaultwarden, KeePass, browsers and the GNOME keyring (GTK 4 / libadwaita)"
+readme = "README.md"
 license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["PyGObject", "requests", "zxcvbn"]
+dependencies = ["PyGObject", "cryptography", "idna", "pykeepass", "requests", "zxcvbn"]
+
+[project.urls]
+Homepage = "https://github.com/Styx85/tresorwart"
+Issues = "https://github.com/Styx85/tresorwart/issues"
 
 [project.scripts]
 tresorwart = "tresorwart.app:main_cli"
+
+[tool.hatch.version]
+# eine Quelle für die Versionsnummer: tresorwart/__init__.py (VERSION)
+# EN: single source of truth for the version
+path = "tresorwart/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["tresorwart/", "po/", "data/", "tests/", "hatch_build.py", "install.sh",
+           "build-requirements.txt", "paket-bauen.sh", "README.md", "README.de.md", "LICENSE"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["tresorwart"]
+
+[tool.hatch.build.targets.wheel.shared-data]
+"data/icons" = "share/icons"
+
+[tool.hatch.build.hooks.custom]
+# hatch_build.py: Übersetzungen (.mo) und .desktop-Datei ins Wheel
+# EN: compiles translations and the .desktop file into the wheel
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
