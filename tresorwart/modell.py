@@ -42,6 +42,9 @@ class Eintrag:
     wichtigkeit: int = 1          # 1 normal, 2 wichtig, 3 sehr wichtig
     wichtigkeit_grund: str = ""
     geteilt: bool = False         # gehört einer Bitwarden-Organisation: nie Ziel von Ersetzen/Zusammenführen
+    hat_notizen: bool = False     # nur ob – der Inhalt wird nicht gelesen/behalten (für die Dubletten-Prüfung)
+    hat_felder: bool = False      # eigene Felder vorhanden
+    hat_anhang: bool = False
     dubletten: list = field(default_factory=list)   # abgleich.Dublette, in denen der Eintrag steckt (von pruefung)
 
     @cached_property
@@ -130,6 +133,9 @@ def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
         hat_totp=bool(login.get("totp")),
         hat_passkey=bool(login.get("fido2Credentials")),
         geteilt=bool(item.get("organizationId")),
+        hat_notizen=bool(item.get("notes") or item.get("_hat_notizen")),
+        hat_felder=bool(item.get("fields") or item.get("_hat_felder")),
+        hat_anhang=bool(item.get("attachments") or item.get("_hat_anhang")),
     )
 
 

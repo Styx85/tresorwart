@@ -227,6 +227,8 @@ class FakeBw:
             i = f"id{len(self.items) + len(self.papierkorb) + 1}"
             self.items[i] = {**_c.deepcopy(koerper), "id": i, "revisionDate": self._rev()}
             return _c.deepcopy(self.items[i])
+        if pfad == "/list/object/folders":
+            return {"data": [{"id": "f-a", "name": "Bank"}, {"id": "f-b", "name": "Alt"}]}
         i = pfad.rsplit("/", 1)[1]
         if m == "GET":
             return _c.deepcopy(self.items[i])
@@ -383,3 +385,143 @@ def test_atomar_schreiben_folgt_verknuepfung_und_verweigert_harte_links(tmp_path
     with pytest.raises(BwFehler, match="harte Links"):
         schreiben._atomar_schreiben(str(echt), b"x")
     assert echt.read_bytes() == b"neu"
+
+
+def test_bitwarden_zusammenfuehren_ordner_favorit_und_passkey():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    a = z.uebernehmen(schreiben.Uebernahme("Shop", "max", "s-1"))
+    b = z.uebernehmen(schreiben.Uebernahme("Shop alt", "max", "s-1"))
+    c = z.uebernehmen(schreiben.Uebernahme("Shop uralt", "max", "s-1"))
+    bw.items[b.neu_id].update(folderId="ordner-b", favorite=True)
+    bw.items[c.neu_id]["folderId"] = "ordner-c"
+    z.zusammenfuehren(a.neu_id, [b.neu_id, c.neu_id])
+    it = bw.items[a.neu_id]
+    assert it["folderId"] == "ordner-b" and it["favorite"] is True
+    z.rueckgaengig()
+    assert not bw.items[a.neu_id].get("folderId") and not bw.items[a.neu_id].get("favorite")
+    d = z.uebernehmen(schreiben.Uebernahme("Shop 4", "max", "s-1"))
+    bw.items[d.neu_id]["attachments"] = [{"id": "x"}]
+    with pytest.raises(schreiben.VonHandNoetig):
+        z.zusammenfuehren(a.neu_id, [d.neu_id])
+
+
+def test_bitwarden_konflikte_und_wahl():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    a = z.uebernehmen(schreiben.Uebernahme("Bank", "max", "b-neu"))
+    b = z.uebernehmen(schreiben.Uebernahme("Bank (alt)", "max", "b-alt"))
+    bw.items[a.neu_id].update(notes="PIN-Brief liegt im Ordner", folderId="f-a")
+    bw.items[b.neu_id].update(notes="Kundennummer 1", folderId="f-b", reprompt=1,
+                              fields=[{"name": "Kundennr", "value": "1", "type": 0}])
+    bw.items[a.neu_id]["fields"] = [{"name": "Kundennr", "value": "2", "type": 0}]
+    bw.items[a.neu_id]["login"]["totp"] = "SEED-A"
+    bw.items[b.neu_id]["login"]["totp"] = "SEED-B"
+    k = {x.schluessel: x for x in z.zusammenfuehren_pruefen(a.neu_id, [b.neu_id]).konflikte}
+    assert set(k) == {"name", "passwort", "totp", "notizen", "ordner", "feld:Kundennr"}
+    assert "b-neu" not in repr(k) and "SEED" not in repr(k)          # nie Klartext von Passwort/Einmalcode
+    assert bw.items[a.neu_id]["login"]["password"] == "b-neu"        # Prüfen ändert nichts
+    with pytest.raises(schreiben.VonHandNoetig):                    # Sammeln: bei Abweichung nicht anfassen
+        z.zusammenfuehren(a.neu_id, [b.neu_id], nur_ohne_konflikt=True)
+    z.zusammenfuehren(a.neu_id, [b.neu_id], {"name": a.neu_id, "passwort": b.neu_id, "totp": b.neu_id,
+                                              "notizen": "alle", "ordner": b.neu_id, "feld:Kundennr": b.neu_id})
+    it = bw.items[a.neu_id]
+    felder = {(f["name"], f["value"]) for f in it["fields"]}
+    assert it["name"] == "Bank" and it["login"]["password"] == "b-alt" and it["login"]["totp"] == "SEED-B"
+    assert (schreiben.FELD_DUBLETTE, "b-neu") in felder                 # nicht gewähltes Passwort bleibt
+    assert (schreiben.FELD_TOTP_DUBLETTE, "SEED-A") in felder           # nicht gewählter Einmalcode bleibt
+    assert ("Kundennr", "1") in felder and ("Kundennr", "2") not in felder
+    assert "PIN-Brief" in it["notes"] and "Kundennummer 1" in it["notes"]
+    assert it["folderId"] == "f-b" and it["reprompt"] == 1
+
+
+def test_keepass_konflikte_und_wahl(kdbx):
+    c, a_id, b_id = kdbx
+    z = schreiben.ziel_fuer(c)
+    k = {x.schluessel for x in z.zusammenfuehren_pruefen(a_id, [b_id]).konflikte}
+    assert {"name", "passwort"} <= k and "totp" not in k              # nur einer hat TOTP → kein Konflikt
+    with pytest.raises(schreiben.VonHandNoetig):
+        z.zusammenfuehren(a_id, [b_id], nur_ohne_konflikt=True)
+    z.zusammenfuehren(a_id, [b_id], {"name": b_id, "passwort": b_id, "notizen": b_id})
+    kp = _neu_oeffnen(c)
+    e = [x for x in kp.entries if x.group != kp.recyclebin_group]
+    assert len(e) == 1 and e[0].title == "Kino alt" and e[0].password == "kino-alt"
+    assert e[0].get_custom_property(schreiben.FELD_DUBLETTE) == "kino-1" and e[0].notes == "alte Notiz"
+    assert e[0].otp
+
+
+def test_konflikte_leer_ist_kein_konflikt():
+    M = schreiben.Merkmale
+    k = schreiben.konflikte([M("1", "X", "p", "", "", [], "", ""), M("2", "X", "p", "", "notiz", [("a", "1", 0)], "o", "O")])
+    assert k == []
+
+
+def test_bitwarden_gleichnamige_felder_und_leeres_passwort():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    a = z.uebernehmen(schreiben.Uebernahme("Konto", "max", "k-1"))
+    b = z.uebernehmen(schreiben.Uebernahme("Konto", "max", "k-1"))
+    bw.items[a.neu_id]["fields"] = [{"name": "Frage", "value": "Q1", "type": 0},
+                                    {"name": "Frage", "value": "Q2", "type": 0},
+                                    {"name": "PIN", "value": "1111", "type": 0}]
+    bw.items[b.neu_id]["fields"] = [{"name": "Frage", "value": "Q3", "type": 0},
+                                    {"name": "PIN", "value": "2222", "type": 1}]
+    k = {x.schluessel: x for x in z.zusammenfuehren_pruefen(a.neu_id, [b.neu_id]).konflikte}
+    assert "1111" not in repr(k["feld:PIN"].optionen) and "2222" not in repr(k["feld:PIN"].optionen)
+    z.zusammenfuehren(a.neu_id, [b.neu_id], {"feld:Frage": a.neu_id, "feld:PIN": a.neu_id})
+    felder = {(f["name"], f["value"]) for f in bw.items[a.neu_id]["fields"]}
+    assert {("Frage", "Q1"), ("Frage", "Q2"), ("PIN", "1111"), ("PIN (Dublette)", "2222")} <= felder
+    assert ("Frage", "Q3") not in felder
+    c = z.uebernehmen(schreiben.Uebernahme("Leer", "max", "l-1"))
+    d = z.uebernehmen(schreiben.Uebernahme("Leer", "max", "l-2"))
+    bw.items[c.neu_id]["login"]["password"] = None
+    z.zusammenfuehren(c.neu_id, [d.neu_id])
+    assert bw.items[c.neu_id]["login"]["password"] == "l-2"
+    assert "l-2" not in repr(schreiben.Merkmale("1", "x", "l-2", "t", "n", [("a", "l-2", 1)]))
+
+
+def test_keepass_alte_dubletten_und_felder_bleiben(kdbx):
+    c, a_id, b_id = kdbx
+    kp = _neu_oeffnen(c)
+    import uuid
+    a = kp.find_entries(uuid=uuid.UUID(a_id), first=True)
+    b = kp.find_entries(uuid=uuid.UUID(b_id), first=True)
+    b.set_custom_property(schreiben.FELD_DUBLETTE, "uralt", protect=True)
+    b.set_custom_property("PIN", "2222", protect=True)
+    b.set_custom_property("Kunde", "K7")
+    a.set_custom_property("PIN", "1111", protect=True)
+    a.set_custom_property("Kunde", "")
+    kp.save(transformed_key=kp.transformed_key)
+    c.synchronisieren()
+    z = schreiben.ziel_fuer(c)
+    z.zusammenfuehren(a_id, [b_id], {"feld:PIN": a_id})
+    e = _neu_oeffnen(c).find_entries(uuid=uuid.UUID(a_id), first=True)
+    werte = set((e.custom_properties or {}).values())
+    assert {"uralt", "kino-alt", "2222", "1111"} <= werte
+    assert e.get_custom_property("PIN") == "1111" and e.get_custom_property("Kunde") == "K7"
+
+
+def test_keepass_zusammenfuehren_ohne_einmalcode(tmp_path):
+    pykeepass = pytest.importorskip("pykeepass")
+    datei = tmp_path / "ohne.kdbx"
+    kp = pykeepass.create_database(str(datei), password="kp-haupt-1")
+    a = kp.add_entry(kp.root_group, "Shop", "max", "s-1", url="https://shop.example")
+    b = kp.add_entry(kp.root_group, "Shop 2", "max", "s-1", url="https://shop.example")
+    kp.save()
+    os.chmod(datei, 0o600)
+    from tresorwart.keepass import KeePassClient
+    c = KeePassClient(str(datei))
+    c.entsperren("kp-haupt-1")
+    schreiben.ziel_fuer(c).zusammenfuehren(str(a.uuid), [str(b.uuid)], {"name": str(a.uuid)})
+    assert [e["name"] for e in c.eintraege()] == ["Shop"]
+
+
+def test_vergleich_benutzer_und_genaue_passwoerter():
+    M = schreiben.Merkmale
+    v = schreiben.vergleich([M("1", "X", "abc", "", "", [], benutzer="Max@x.de"),
+                             M("2", "X", "abc ", "", "", [], benutzer="max@x.de")])
+    keys = {k.schluessel for k in v.konflikte}
+    assert keys == {"benutzer", "passwort"}
+    zeilen = {z.schluessel: z for z in v.zeilen}
+    assert zeilen["benutzer"].wahl and zeilen["passwort"].wahl
+    assert "abc" not in repr(v.zeilen) and "abc" not in repr(v.konflikte)

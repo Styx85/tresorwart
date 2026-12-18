@@ -17,7 +17,7 @@ from tresorwart.autosperre import AutoSperre
 from pathlib import Path
 
 from tresorwart.bwclient import BwClient, BwCodeNoetig, BwFehler, BwFehlt, falsches_passwort
-from tresorwart import fremdquellen, keepass, lokaler_tresor
+from tresorwart import abgleich, fremdquellen, keepass, lokaler_tresor
 from tresorwart.einstellungen import (ANBIETER, ANMELDEWEG_METHODE, ANMELDEWEGE, ART_BITWARDEN, ART_FIREFOX, ART_KEEPASS,
                                       ART_SCHLUESSELBUND, ARTEN_LOKAL, Profil, alle_profile,
                                       neuer_name, server_name, zuletzt_merken)
@@ -41,7 +41,13 @@ AMPEL_NAME = {ROT: tr("Handlungsbedarf"), GELB: tr("Prüfen"), GRUEN: tr("In Ord
               INFO: tr("Hinweis")}
 # Übersetzer: Filter in der Liste, zeigt alle Einträge
 FILTER = [("alle", tr("Alle")), (ROT, tr("Handlungsbedarf")), (GELB, tr("Prüfen")), (GRUEN, tr("In Ordnung")),
-          ("verbesserung", tr("2FA / Passkey möglich")), ("dublette", tr("Doppelte Einträge"))]
+          ("verbesserung", tr("2FA / Passkey möglich")), ("dublette", tr("Doppelte Einträge")),
+          ("leck", tr("In Datenlecks")), ("mehrfach", tr("Mehrfach genutzt")), ("schwach", tr("Schwach")),
+          ("2fa", tr("2FA möglich")), ("alt", tr("Lange nicht geändert")), ("http", tr("Unverschlüsselt")),
+          ("passkey", tr("Passkey möglich"))]
+# Filter, die genau einer Befund-Art entsprechen (Klick in „Was ist zu tun?“ landet hier)
+# EN: filters matching exactly one finding type (a click in "What to do?" lands here)
+BEFUND_FILTER = {"dublette", "leck", "mehrfach", "schwach", "2fa", "alt", "http", "passkey"}
 # Übersetzer: Wichtigkeit eines Kontos
 WICHTIG_TEXT = {3: tr("sehr wichtig"), 2: tr("wichtig"), 1: tr("normal")}
 ANDERE_SPEICHER = SEITENTITEL            # Titel der Abgleich-Seite – dieselbe Übersetzung wie dort
@@ -91,7 +97,9 @@ class Fenster(Adw.ApplicationWindow):
         self.staerke_fn, self.zxcvbn_da = staerke.bewerter()
         self._staerke_cache: dict[str, int] = {}
         self.eintraege: list[Eintrag] = []
-        self._seiten = pruefung.seiten_anzahl([])   # Einträge je Seite (Überschriften bei „Nach Seite“)
+        self._seiten = pruefung.seiten_anzahl([])
+        self._dubl_gruppen: list = []             # Konto-Gruppen doppelter Einträge (jüngster zuerst)
+        self._gruppe_von: dict = {}      # Eintrags-ID → (Gruppennummer, Gruppe) der Dubletten
         self._auf_uebersicht = True      # rechts steht die Übersicht (kein Zurück-Knopf nötig)
         self._uebersprungen = 0          # Einträge, die sich beim letzten Lesen nicht umwandeln ließen
         self.lecks: dict[str, int | None] | None = None
@@ -286,7 +294,7 @@ class Fenster(Adw.ApplicationWindow):
         self.suche = Gtk.SearchEntry(placeholder_text=tr("Suchen"))
         self.suche.connect("search-changed", lambda *_: self.liste.invalidate_filter())
         self.filter = Gtk.DropDown.new_from_strings([t for _, t in FILTER])
-        self.filter.connect("notify::selected", lambda *_: self.liste.invalidate_filter())
+        self.filter.connect("notify::selected", lambda *_: self._filter_geaendert())
         such.append(self.suche)
         zeile = Gtk.Box(spacing=6, homogeneous=True)
         zeile.append(self.filter)
@@ -1176,7 +1184,9 @@ class Fenster(Adw.ApplicationWindow):
     def _liste_fuellen(self):
         """Zeilen nur neu bauen, wenn sich die Einträge ändern – sonst an Ort und Stelle aktualisieren."""
         self._seiten = pruefung.seiten_anzahl(self.eintraege)
-        self._rang = {e.id: i for i, e in enumerate(pruefung.sortiert(self.eintraege, self._sortier_art()))}
+        self._dubl_gruppen = abgleich.dubletten_gruppen(self.eintraege)
+        self._gruppe_von = {e.id: (i, g) for i, g in enumerate(self._dubl_gruppen) for e in g}
+        self._rang_berechnen()
         if set(self._zeilen) != {e.id for e in self.eintraege}:
             self._zeilen.clear()
             self.liste.remove_all()
@@ -1202,6 +1212,27 @@ class Fenster(Adw.ApplicationWindow):
                 self._uebersicht_zeigen()
         self._fuss_aktualisieren()
 
+    def _dubletten_ansicht(self) -> bool:
+        return self.filter.get_selected() < len(FILTER) and FILTER[self.filter.get_selected()][0] == "dublette"
+
+    def _rang_berechnen(self):
+        if self._dubletten_ansicht():
+            # je Konto-Gruppe zusammen, jüngster Eintrag (der bleibt) zuerst
+            # EN: grouped per account, youngest entry (the one kept) first
+            ohne = len(self._dubl_gruppen)
+            reihe = sorted(self.eintraege, key=lambda e: (self._gruppe_von.get(e.id, (ohne, None))[0],
+                                                          self._gruppe_von[e.id][1].index(e) if e.id in self._gruppe_von
+                                                          else 0))
+        else:
+            reihe = pruefung.sortiert(self.eintraege, self._sortier_art())
+        self._rang = {e.id: i for i, e in enumerate(reihe)}
+
+    def _filter_geaendert(self):
+        self._rang_berechnen()
+        self.liste.invalidate_sort()
+        self.liste.invalidate_filter()
+        self.liste.invalidate_headers()
+
     def _sortieren(self, a, b) -> int:
         return self._rang.get(a.eintrag.id, 0) - self._rang.get(b.eintrag.id, 0)
 
@@ -1210,7 +1241,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def _sortierung_geaendert(self):
         art = self._sortier_art()
-        self._rang = {e.id: i for i, e in enumerate(pruefung.sortiert(self.eintraege, art))}
+        self._rang_berechnen()
         self.liste.invalidate_sort()
         self.liste.invalidate_headers()
         if self.profil.sortierung != art:
@@ -1220,6 +1251,9 @@ class Fenster(Adw.ApplicationWindow):
 
     def _kopfzeile(self, zeile, davor):
         """Zwischenüberschrift, wenn die Gruppe wechselt (Seite, Anfangsbuchstabe, Alter …)."""
+        if self._dubletten_ansicht():
+            self._dubletten_kopf(zeile, davor)
+            return
         art = self._sortier_art()
         g = pruefung.gruppe(zeile.eintrag, art, self._seiten)
         if davor is not None and pruefung.gruppe(davor.eintrag, art, self._seiten) == g:
@@ -1231,6 +1265,33 @@ class Fenster(Adw.ApplicationWindow):
                              margin_bottom=4, ellipsize=3)
         kopf.set_label(g)
         zeile.set_header(kopf)
+
+    def _dubletten_kopf(self, zeile, davor):
+        """Kopf je Konto-Gruppe: Seite · Benutzer · Anzahl · Passwort gleich/verschieden, Knopf Zusammenführen.
+        EN: heading per account group with a merge button."""
+        nr, gruppe = self._gruppe_von.get(zeile.eintrag.id, (None, None))
+        if gruppe is None or (davor is not None and self._gruppe_von.get(davor.eintrag.id, (None,))[0] == nr):
+            zeile.set_header(None)
+            return
+        e0 = gruppe[0]
+        gleich = len({e.pw_sha1 for e in gruppe}) == 1
+        teile = [(e0.domains or e0.hosts or ["?"])[0], e0.benutzer or tr("(ohne Benutzer)"),
+                 ntr("{n} Eintrag", "{n} Einträge", len(gruppe)).format(n=len(gruppe)),
+                 tr("gleiches Passwort") if gleich else tr("verschiedene Passwörter")]
+        box = Gtk.Box(spacing=6, margin_start=12, margin_end=6, margin_top=10, margin_bottom=4)
+        box.append(Gtk.Label(label=" · ".join(teile), xalign=0, hexpand=True, ellipsize=3,
+                             css_classes=["heading", "dim-label"], tooltip_text=" · ".join(teile)))
+        if not abgleich.eindeutig(gruppe):
+            # Übersetzer: Hinweis am Gruppenkopf – diese Dubletten bitte vor dem Zusammenführen ansehen
+            box.append(Gtk.Label(label=tr("prüfen"), css_classes=["caption", "warning"]))
+        if (self.abgleich.darf_schreiben and self.profil.art in (ART_BITWARDEN, ART_KEEPASS)
+                and not any(e.geteilt for e in gruppe)):
+            k = Gtk.Button(label=tr("Zusammenführen …"), css_classes=["flat", "caption"],
+                           sensitive=not self.abgleich.schreibt,
+                           tooltip_text=tr("Vorschau zeigt, was bleibt und was mitkommt"))
+            k.connect("clicked", lambda *_: self.abgleich.gruppe_zusammenfuehren_fragen(gruppe))
+            box.append(k)
+        zeile.set_header(box)
 
     def _fuss_aktualisieren(self):
         z = pruefung.zusammenfassung(self.eintraege)
@@ -1252,7 +1313,7 @@ class Fenster(Adw.ApplicationWindow):
             return False
         if f == "verbesserung" and not any(b.art in ("2fa", "passkey") for b in e.befunde):
             return False
-        if f == "dublette" and not e.dubletten:
+        if f in BEFUND_FILTER and not any(b.art == f for b in e.befunde):
             return False
         q = self.suche.get_text().strip().casefold()
         if q:
@@ -1297,13 +1358,13 @@ class Fenster(Adw.ApplicationWindow):
         reihe = Gtk.Box(spacing=12, homogeneous=True, margin_top=6, margin_bottom=6)
         for stufe, zahl, text in ((ROT, z["rot"], tr("Handlungsbedarf")), (GELB, z["gelb"], tr("Prüfen")),
                                   (GRUEN, z["gruen"], tr("In Ordnung"))):
-            k = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["card"])
-            k.set_margin_top(0)
             innen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=14, margin_bottom=14)
             innen.append(punkt(stufe, 14))
             innen.append(Gtk.Label(label=str(zahl), css_classes=["zahl"]))
             innen.append(Gtk.Label(label=text, css_classes=["dim-label"]))
-            k.append(innen)
+            k = Gtk.Button(child=innen, css_classes=["card", "activatable"],
+                           tooltip_text=tr("In der Liste zeigen"))
+            k.connect("clicked", lambda _k, st=stufe: self._filter_setzen(st))
             reihe.append(k)
         g.add(reihe)
         seite.add(g)
@@ -1318,10 +1379,16 @@ class Fenster(Adw.ApplicationWindow):
                                 ("http", tr("Unverschlüsselte Adressen"), tr("http statt https")),
                                 ("passkey", tr("Passkey möglich"), tr("bequemer und sicherer als Passwort"))):
             n = sum(1 for e in self.eintraege for b in e.befunde if b.art == art)
-            r = Adw.ActionRow(title=titel, subtitle=sub)
+            r = Adw.ActionRow(title=titel, subtitle=sub, activatable=bool(n))
             r.add_suffix(Gtk.Label(label=str(n), css_classes=["title-3"] if n else ["dim-label"]))
+            if n:
+                r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                r.connect("activated", lambda _r, a=art: self._filter_setzen(a))
             d.add(r)
         seite.add(d)
+        if self._dubl_gruppen:
+            seite.add(self._dubletten_gruppe())
+        seite.add(self._andere_speicher_gruppe())
         if not self.eintraege:
             leer = Adw.PreferencesGroup(description=self.leck_status or tr("Keine Einträge"))
             seite.add(leer)
@@ -1329,6 +1396,71 @@ class Fenster(Adw.ApplicationWindow):
                                                 "Lecks: Have I Been Pwned (nur 5 Zeichen des Hashes werden gesendet)."))
         seite.add(q)
         self.inhalt_scroll.set_child(seite)
+
+    def _filter_setzen(self, schluessel: str):
+        """Liste auf eine Ampel oder Befund-Art filtern (Klick in der Übersicht).
+        EN: filter the list to one traffic light or finding type (click in the overview)."""
+        schluessel_liste = [k for k, _ in FILTER]
+        if schluessel not in schluessel_liste:
+            return
+        self.suche.set_text("")
+        self.filter.set_selected(schluessel_liste.index(schluessel))
+        self.liste.invalidate_filter()
+        if self.split.get_collapsed():
+            self.split.set_show_content(False)     # schmal: zur Liste wechseln
+
+    def _dubletten_gruppe(self) -> Adw.PreferencesGroup:
+        """Doppelte Einträge aufräumen: eindeutige gesammelt, der Rest zum Prüfen in der Liste.
+        EN: clean up duplicates: unambiguous ones in bulk, the rest for review in the list."""
+        g = Adw.PreferencesGroup(title=tr("Doppelte Einträge aufräumen"))
+        eindeutig = [x for x in self._dubl_gruppen if abgleich.eindeutig(x)]
+        rest = len(self._dubl_gruppen) - len(eindeutig)
+        darf = (self.abgleich.darf_schreiben and self.profil.art in (ART_BITWARDEN, ART_KEEPASS))
+        n_weg = sum(len(x) - 1 for x in eindeutig)
+        r = Adw.ActionRow(title=ntr("{n} Konto eindeutig doppelt", "{n} Konten eindeutig doppelt",
+                                    len(eindeutig)).format(n=len(eindeutig)),
+                          subtitle=(tr("gleiche Seite, gleicher Benutzer, gleiches Passwort – {n} Einträge zu viel")
+                                    .format(n=n_weg)) if darf else
+                          tr("Zum Zusammenführen diesen Tresor unter „Andere Speicher“ als Haupttresor festlegen"))
+        if eindeutig and darf:
+            k = Gtk.Button(label=tr("Alle zusammenführen …"), valign=Gtk.Align.CENTER, sensitive=not self.abgleich.schreibt)
+            k.connect("clicked", lambda *_: self.abgleich.dubletten_sammeln_fragen(eindeutig))
+            r.add_suffix(k)
+        g.add(r)
+        r = Adw.ActionRow(title=ntr("{n} Konto zum Prüfen", "{n} Konten zum Prüfen", rest).format(n=rest),
+                          subtitle=tr("verschiedene Passwörter, ohne Benutzer, Passkey oder Anhang – in der Liste "
+                                      "je Konto ansehen und einzeln zusammenführen"),
+                          activatable=True)
+        r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        r.connect("activated", lambda *_: self._filter_setzen("dublette"))
+        g.add(r)
+        return g
+
+    def _andere_speicher_gruppe(self) -> Adw.PreferencesGroup:
+        """Kurzfassung des letzten Abgleichs mit Browsern/Schlüsselbund/KeePass; Klick öffnet die Seite.
+        EN: summary of the last comparison with other stores; a click opens that page."""
+        g = Adw.PreferencesGroup(title=ANDERE_SPEICHER)
+        erg = self.abgleich.ergebnis
+        if erg is None:
+            r = Adw.ActionRow(title=tr("Noch nicht abgeglichen"),
+                              subtitle=tr("Browser, Schlüsselbund und KeePass mit dem Tresor vergleichen"),
+                              activatable=True)
+            r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            r.connect("activated", lambda *_: self.abgleich.zeigen())
+            g.add(r)
+            return g
+        for kat, titel in abgleich.KATEGORIEN:
+            if kat == abgleich.OHNE_ADRESSE:
+                continue
+            n = len(self.abgleich._sichtbar(kat))
+            r = Adw.ActionRow(title=titel, activatable=True)
+            r.add_prefix(punkt({abgleich.FEHLT: ROT, abgleich.NEUER: GELB,
+                                abgleich.ABWEICHEND: GELB}.get(kat, GRUEN) if n else GRAU))
+            r.add_suffix(Gtk.Label(label=str(n), css_classes=["title-3"] if n else ["dim-label"]))
+            r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            r.connect("activated", lambda *_: self.abgleich.zeigen())
+            g.add(r)
+        return g
 
     def _details_zeigen(self, e: Eintrag):
         self.inhalt_titel.set_title(e.name or tr("(ohne Namen)"))
@@ -1374,7 +1506,9 @@ class Fenster(Adw.ApplicationWindow):
             # Übersetzer: Knopf, führt doppelte Einträge (gleiche Seite, gleicher Benutzer) zusammen
             zus = Adw.ButtonRow(title=tr("Doppelte Einträge zusammenführen …"), start_icon_name="edit-copy-symbolic")
             zus.set_sensitive(not self.abgleich.schreibt)
-            zus.connect("activated", lambda *_: self.abgleich.zusammenfuehren_fragen(e.dubletten[0]))
+            gruppe = self._gruppe_von.get(e.id, (None, None))[1]
+            zus.connect("activated", lambda *_: (self.abgleich.gruppe_zusammenfuehren_fragen(gruppe) if gruppe
+                                                 else self.abgleich.zusammenfuehren_fragen(e.dubletten[0])))
             akt.add(zus)
         if any(b.art == "2fa" for b in e.befunde) or e.id in self.profil.zweifa_extern:
             sw = Adw.SwitchRow(title=tr("2FA ist außerhalb des Tresors aktiv"),

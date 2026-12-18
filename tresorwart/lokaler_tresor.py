@@ -301,7 +301,10 @@ class LokalZiel(Ziel):
             return self._cr_ersetzen(item_id, neues_pw, erwartet_sha1)
         return self._kb_ersetzen(item_id, neues_pw, erwartet_sha1)
 
-    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str]) -> Aktion:
+    def zusammenfuehren_pruefen(self, behalten_id: str, weg_ids: list[str]):
+        return self.zusammenfuehren(behalten_id, weg_ids)
+
+    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str], wahl=None, nur_ohne_konflikt=False) -> Aktion:
         raise BwFehler(tr("Zusammenführen geht nur bei Bitwarden und KeePass – im Browser bitte von Hand löschen"))
 
     def _zuruecknehmen(self, a: Aktion) -> None:

@@ -107,6 +107,11 @@ def als_item(e, kp=None) -> dict:
         "name": e.title or "",
         "creationDate": _iso(e.ctime),
         "revisionDate": _iso(e.mtime),
+        # nur Merker, kein Inhalt (Dubletten-Prüfung) – EN: flags only, no content (duplicate review)
+        "_hat_notizen": bool(e.notes),
+        "_hat_felder": any(not k.startswith(("KP2A_URL", "URL_", "KPEX_PASSKEY", "otp", "TimeOtp", "HmacOtp"))
+                           for k in eigene),
+        "_hat_anhang": bool(e.attachments),
         "login": {
             "username": e.username or "",
             "password": passwort,

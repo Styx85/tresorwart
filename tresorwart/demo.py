@@ -34,6 +34,10 @@ def _eintraege():
         _item(10, "Posteo", "max@example.org", "zL4!mQ8#vR2@kT6&nW", ["https://posteo.de"], 60),
         _item(11, "Bahn", "max@example.com", "Gleis9¾-Express!", ["https://www.bahn.de"], 100, passkey=True),
         _item(12, "Elster", "max.muster", "Steuer2023", ["https://www.elster.de"], 700),
+        # Dubletten: eine eindeutige (gleiches Passwort), eine zum Prüfen (anderes Passwort)
+        # EN: duplicates: one unambiguous (same password), one for review (different password)
+        _item(13, "Dropbox (alt)", "max@example.com", "Hund-Katze-Maus-7", ["https://dropbox.com/login"], 800),
+        _item(14, "Amazon (Import)", "max@example.com", "Amazon-alt-2017", ["https://amazon.de"], 1500),
     ]
 
 

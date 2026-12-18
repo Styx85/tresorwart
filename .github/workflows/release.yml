@@ -73,8 +73,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          # 0.x gilt als Vorabversion / 0.x releases are marked as pre-release
+          # nur Tags mit Zusatz (v0.4.0-rc1) sind Vorabversionen / only suffixed tags are pre-releases
           vorab=""
-          case "$TAG" in v0.*) vorab="--prerelease" ;; esac
+          case "$TAG" in *-*) vorab="--prerelease" ;; esac
           gh release create "$TAG" dist/* --verify-tag --title "Tresorwart ${TAG#v}" \
             --notes-file "docs/releases/$TAG.md" $vorab

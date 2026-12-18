@@ -228,3 +228,31 @@ def test_kaputter_eintrag_wird_nur_in_der_anzeige_uebersprungen():
     import pytest
     with pytest.raises(ValueError):
         modell.aus_bw_liste([item(2, pw="boese")], boese)
+
+
+def test_dubletten_gruppen_und_eindeutig():
+    from tresorwart import abgleich
+
+    def leer(i):
+        it = item(i, pw="a-Xy9!", uris=("https://leer.example",))
+        it["login"]["username"] = ""
+        return it
+    es = modell.aus_bw_liste([item(1, pw="gleich-Xy9!", benutzer="max", geaendert=JETZT - timedelta(days=9)),
+                              item(2, pw="gleich-Xy9!", benutzer="max"),
+                              item(3, pw="anders-Xy9!", benutzer="moritz"),
+                              item(4, pw="nochmal-Xy9!", benutzer="moritz"),
+                              leer(5), leer(6),
+                              item(7, pw="x-Xy9!", benutzer="max", uris=("https://andere.example",))], stark)
+    gr = {tuple(e.id for e in g): abgleich.eindeutig(g) for g in abgleich.dubletten_gruppen(es)}
+    assert gr == {("id2", "id1"): True,            # jüngster zuerst, gleiches Passwort
+                  ("id4", "id3"): False,           # verschiedene Passwörter → prüfen
+                  ("id6", "id5"): False}           # ohne Benutzer → prüfen (können verschiedene Konten sein)
+
+
+def test_merkmale_ohne_inhalt():
+    it = item(1, benutzer="max")
+    it["notes"] = "GEHEIME NOTIZ"
+    it["fields"] = [{"name": "PIN", "value": "1234", "type": 1}]
+    e = modell.aus_bw_liste([it], stark)[0]
+    assert e.hat_notizen and e.hat_felder and not e.hat_anhang
+    assert "GEHEIME" not in repr(vars(e)) and "1234" not in repr(vars(e))

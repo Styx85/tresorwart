@@ -18,7 +18,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 
-from tresorwart.bwclient import BwFehler, SchonVorhanden  # noqa: F401 (SchonVorhanden für Aufrufer)
+from tresorwart.bwclient import BwFehler, SchonVorhanden, VonHandNoetig  # noqa: F401 (für Aufrufer)
 from tresorwart.i18n import ntr, tr
 
 FELD_DUBLETTE = "Altes Passwort (Dublette)"
@@ -51,6 +51,154 @@ class Aktion:
     datei_vorher: bytes = field(default=b"", repr=False)            # KeePass: verschlüsselter Inhalt vorher
     datei_nachher: str = ""                                         # KeePass: SHA-256 nach dem Schreiben
     nr: int = 0
+
+
+FELD_TOTP_DUBLETTE = "Einmalcode (Dublette)"
+
+
+@dataclass
+class Merkmale:
+    """Neutrale Sicht auf einen Eintrag fürs Zusammenführen (nur im Schreib-Faden, kurz gehalten).
+    EN: neutral view of an entry for merging (only in the writer thread, held briefly)."""
+    id: str
+    name: str
+    passwort: str = field(repr=False)
+    totp: str = field(repr=False)
+    notizen: str = field(repr=False)
+    felder: list[tuple[str, str, int]] = field(repr=False)   # (Name, Wert, Typ: 0 Text, 1 verborgen, 2 Ja/Nein)
+    ordner: str = ""                             # Ordner-ID bzw. KeePass-Gruppenpfad
+    ordner_name: str = ""
+    geaendert: str = ""                          # Anzeige-Datum
+    benutzer: str = ""
+    adressen: list[str] = field(default_factory=list)
+    favorit: bool = False
+
+
+@dataclass
+class Konflikt:
+    """Ein Feld, das sich zwischen den Dubletten unterscheidet – die Wahl trifft der Mensch.
+    optionen: (Eintrags-ID, Anzeige). Passwörter und Einmalcodes erscheinen nie im Klartext.
+    EN: a field that differs between duplicates – the human chooses. Passwords and one-time codes
+    are never shown in plain text."""
+    schluessel: str                              # name | passwort | totp | notizen | ordner | feld:<Name>
+    titel: str
+    optionen: list[tuple[str, str]]
+    mit_alle: bool = False                       # Notizen: „alle zusammen“ möglich
+
+
+def konflikte(eintraege: list[Merkmale]) -> list[Konflikt]:
+    """Felder mit mehreren verschiedenen, nicht leeren Werten. Ein leerer Wert ist kein Konflikt
+    (dann wird einfach ergänzt). Reihenfolge der Optionen = Reihenfolge der Einträge.
+    EN: fields with several different non-empty values; an empty value is not a conflict."""
+    namen = [m.name for m in eintraege]
+    gleiche_namen = len(set(namen)) < len(namen)
+
+    def etikett(m: Merkmale) -> str:
+        t = f"„{m.name}“"
+        if gleiche_namen:
+            t += f" ({eintraege.index(m) + 1})"
+        if m.geaendert:
+            t += " · " + tr("geändert {datum}").format(datum=m.geaendert)
+        return t
+
+    def verschieden(werte, genau: bool = False) -> list[tuple[Merkmale, str]]:
+        out, gesehen = [], set()
+        for m, w in werte:
+            w = (w or "") if genau else (w or "").strip()
+            if w and w not in gesehen:
+                gesehen.add(w)
+                out.append((m, w))
+        return out if len(out) > 1 else []
+
+    k: list[Konflikt] = []
+    if v := verschieden((m, m.name) for m in eintraege):
+        k.append(Konflikt("name", tr("Name"), [(m.id, w) for m, w in v]))
+    if v := verschieden(((m, m.benutzer) for m in eintraege), genau=True):
+        k.append(Konflikt("benutzer", tr("Benutzer"), [(m.id, w) for m, w in v]))
+    if v := verschieden(((m, m.passwort) for m in eintraege), genau=True):
+        k.append(Konflikt("passwort", tr("Passwort (die anderen bleiben als verborgenes Feld erhalten)"),
+                          [(m.id, etikett(m)) for m, _ in v]))
+    if v := verschieden(((m, m.totp) for m in eintraege), genau=True):
+        k.append(Konflikt("totp", tr("Einmalcode (TOTP) – die anderen bleiben als verborgenes Feld erhalten"),
+                          [(m.id, etikett(m)) for m, _ in v]))
+    if v := verschieden((m, m.notizen) for m in eintraege):
+        k.append(Konflikt("notizen", tr("Notizen"),
+                          [(m.id, etikett(m) + "\n" + (w[:300] + ("…" if len(w) > 300 else ""))) for m, w in v],
+                          mit_alle=True))
+    if v := verschieden((m, m.ordner) for m in eintraege):
+        k.append(Konflikt("ordner", tr("Ordner"), [(m.id, m.ordner_name or w) for m, w in v]))
+    feldnamen = list(dict.fromkeys(n for m in eintraege for n, _w, _t in m.felder))
+    for n in feldnamen:
+        werte = [(m, next((w for fn, w, _t in m.felder if fn == n and w), "")) for m in eintraege]
+        typ = 1 if any(t == 1 for m in eintraege for fn, _w, t in m.felder if fn == n) else 0
+        if v := verschieden(werte):
+            k.append(Konflikt(f"feld:{n}", tr("Feld „{name}“").format(name=n),
+                              [(m.id, etikett(m) + ": " + (w if typ != 1 else "••••••")) for m, w in v]))
+    return k
+
+
+@dataclass
+class Zeile:
+    """Eine Zeile der Vergleichstabelle: ein Feld, je Eintrag ein Anzeigewert (ohne Geheimnisse).
+    EN: one row of the comparison table: one field, one display value per entry (no secrets)."""
+    schluessel: str
+    titel: str
+    werte: list[str]
+    wahl: bool = False                           # Werte unterscheiden sich → Mensch wählt
+    mit_alle: bool = False
+
+
+@dataclass
+class Vergleich:
+    spalten: list[tuple[str, str, str]]          # (Eintrags-ID, Name, Untertitel)
+    zeilen: list[Zeile]
+    konflikte: list[Konflikt]
+
+
+def vergleich(eintraege: list[Merkmale]) -> Vergleich:
+    """Tabelle Feld × Eintrag. Passwörter, Einmalcodes und verborgene Felder erscheinen nur als
+    Kennbuchstabe (gleicher Buchstabe = gleicher Wert), nie im Klartext.
+    EN: field × entry table; secrets only as letters (same letter = same value)."""
+    k = konflikte(eintraege)
+    wahl = {x.schluessel for x in k}
+
+    def buchstaben(werte: list[str], wort: str) -> list[str]:
+        namen: dict[str, str] = {}
+        out = []
+        for w in werte:
+            if not w:
+                out.append("–")
+                continue
+            if w not in namen:
+                namen[w] = chr(ord("A") + len(namen) % 26)
+            out.append(f"{wort} {namen[w]}" if len(set(x for x in werte if x)) > 1 else wort)
+        return out
+
+    def kurz(t: str, n: int = 160) -> str:
+        t = (t or "").strip()
+        return (t[:n] + "…" if len(t) > n else t) or "–"
+
+    z: list[Zeile] = [
+        Zeile("name", tr("Name"), [m.name or "–" for m in eintraege], "name" in wahl),
+        Zeile("benutzer", tr("Benutzer"), [m.benutzer or "–" for m in eintraege], "benutzer" in wahl),
+        Zeile("passwort", tr("Passwort"), buchstaben([m.passwort for m in eintraege], "••••••"), "passwort" in wahl),
+        Zeile("totp", tr("Einmalcode"), buchstaben([m.totp for m in eintraege], tr("vorhanden")), "totp" in wahl),
+        Zeile("adressen", tr("Adressen"), ["\n".join(m.adressen) or "–" for m in eintraege]),
+        Zeile("notizen", tr("Notizen"), [kurz(m.notizen) for m in eintraege], "notizen" in wahl, mit_alle=True),
+        Zeile("ordner", tr("Ordner"), [m.ordner_name or ("…" if m.ordner else "–") for m in eintraege], "ordner" in wahl),
+        Zeile("favorit", tr("Favorit"), [tr("ja") if m.favorit else "–" for m in eintraege]),
+    ]
+    feldnamen = list(dict.fromkeys(n for m in eintraege for n, _w, _t in m.felder))
+    for n in feldnamen:
+        roh = [next((w for fn, w, _t in m.felder if fn == n and w), "") for m in eintraege]
+        verborgen = any(t == 1 for m in eintraege for fn, _w, t in m.felder if fn == n)
+        werte = buchstaben(roh, "••••••") if verborgen else [kurz(w, 80) for w in roh]
+        z.append(Zeile(f"feld:{n}", tr("Feld „{name}“").format(name=n), werte, f"feld:{n}" in wahl))
+    # leere Zeilen weglassen (z. B. kein Einmalcode, kein Ordner) – EN: drop empty rows
+    z = [x for x in z if any(w not in ("–", "") for w in x.werte)]
+    spalten = [(m.id, m.name or "–", tr("geändert {datum}").format(datum=m.geaendert) if m.geaendert else "")
+               for m in eintraege]
+    return Vergleich(spalten, z, k)
 
 
 def _vergessen(d) -> None:
@@ -176,7 +324,11 @@ class Ziel:
         inzwischen ein anderes (z. B. von Hand geändert), wird nichts überschrieben."""
         raise NotImplementedError
 
-    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str]) -> Aktion:
+    def zusammenfuehren_pruefen(self, behalten_id: str, weg_ids: list[str]) -> Vergleich:
+        raise NotImplementedError
+
+    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str], wahl: dict[str, str] | None = None,
+                        nur_ohne_konflikt: bool = False) -> Aktion:
         raise NotImplementedError
 
 
@@ -287,51 +439,183 @@ class Schreiber(Ziel):
                                    vorher=[vorher],
                                    revision={item_id: rev}))
 
-    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str]) -> Aktion:
-        """Dubletten zusammenführen: Adressen, TOTP, Notizen und eigene Felder übernehmen, abweichende
-        Passwörter als verborgene Felder „Altes Passwort (Dublette)“, die übrigen in den Papierkorb."""
+    def _ordner_namen(self) -> dict[str, str]:
+        try:
+            liste = self.bw._anfrage("GET", "/list/object/folders").get("data") or []
+        except BwFehler:
+            return {}
+        return {f.get("id"): f.get("name") or "" for f in liste if isinstance(f, dict) and f.get("id")}
+
+    def _dubletten_holen(self, behalten_id: str, weg_ids: list[str]) -> list[dict]:
         if not weg_ids or behalten_id in weg_ids:
             raise BwFehler(tr("Nichts zusammenzuführen"))
         self._vor()
-        haupt = self._hole(behalten_id)
-        andere = [self._hole(i) for i in weg_ids]
+        alle = [self._hole(i) for i in [behalten_id, *weg_ids]]
         try:
-            for d in [haupt, *andere]:
+            for d in alle:
                 _geteilt_pruefen(d)
+                if d.get("deletedDate"):
+                    raise VonHandNoetig(tr("„{name}“ liegt schon im Papierkorb – bitte neu einlesen").format(
+                        name=d.get("name")))
+            for d in alle[1:]:
+                if (d.get("login") or {}).get("fido2Credentials") or d.get("attachments"):
+                    raise VonHandNoetig(tr("„{name}“ hat einen Passkey oder Anhang – bitte von Hand "
+                                           "zusammenführen").format(name=d.get("name")))
         except BwFehler:
-            for d in [haupt, *andere]:
+            for d in alle:
                 _vergessen(d)
             raise
-        for a in andere:
-            if (a.get("login") or {}).get("fido2Credentials") or a.get("attachments"):
-                raise BwFehler(tr("„{name}“ hat einen Passkey oder Anhang – bitte von Hand zusammenführen").format(
-                    name=a.get("name")))
-        vorher = [copy.deepcopy(haupt)] + [copy.deepcopy(a) for a in andere]
+        return alle
+
+    @staticmethod
+    def _merkmale(d: dict, ordner: dict[str, str]) -> Merkmale:
+        login = d.get("login") or {}
+        datum = (login.get("passwordRevisionDate") or d.get("creationDate") or "")[:10]
+        if len(datum) == 10:
+            datum = f"{datum[8:10]}.{datum[5:7]}.{datum[0:4]}"
+        return Merkmale(d.get("id") or "", (d.get("name") or "").strip(), login.get("password") or "",
+                        login.get("totp") or "", d.get("notes") or "",
+                        [(f.get("name") or "", f.get("value") or "", int(f.get("type") or 0))
+                         for f in d.get("fields") or [] if f.get("type") != 3 and f.get("name") != FELD_DUBLETTE
+                         and not (f.get("name") or "").startswith(FELD_TOTP_DUBLETTE)],
+                        d.get("folderId") or "", ordner.get(d.get("folderId") or "", ""), datum,
+                        login.get("username") or "",
+                        [u.get("uri") for u in login.get("uris") or [] if u and u.get("uri")],
+                        bool(d.get("favorite")))
+
+    def zusammenfuehren_pruefen(self, behalten_id: str, weg_ids: list[str]) -> Vergleich:
+        """Vergleichstabelle der Dubletten (für die Auswahl vor dem Zusammenführen)."""
+        alle = self._dubletten_holen(behalten_id, weg_ids)
+        try:
+            ordner = self._ordner_namen()
+            return vergleich([self._merkmale(d, ordner) for d in alle])
+        finally:
+            for d in alle:
+                _vergessen(d)
+
+    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str], wahl: dict[str, str] | None = None,
+                        nur_ohne_konflikt: bool = False) -> Aktion:
+        """Dubletten zusammenführen. Adressen (mit Abgleich-Regeln), Notizen und eigene Felder werden
+        vereint; wo sich Werte unterscheiden, gilt `wahl` (Konflikt.schluessel → Eintrags-ID bzw.
+        „alle“ bei Notizen). Nicht gewählte Passwörter/Einmalcodes bleiben als verborgene Felder
+        erhalten. Ordner/Favorit/Nachfrage werden übernommen. Die übrigen Einträge → Papierkorb.
+        nur_ohne_konflikt: bei jeder Abweichung nichts tun (VonHandNoetig) – fürs Sammeln.
+        EN: merge duplicates; differing values follow `wahl`; unchosen passwords/one-time codes stay as
+        hidden fields; with nur_ohne_konflikt any difference aborts (VonHandNoetig) – for bulk."""
+        alle = self._dubletten_holen(behalten_id, weg_ids)
+        haupt, andere = alle[0], alle[1:]
+        nach_id = {d.get("id"): d for d in alle}
+        w = dict(wahl or {})
+        try:
+            if nur_ohne_konflikt and konflikte([self._merkmale(d, {}) for d in alle]):
+                raise VonHandNoetig(tr("„{name}“: Felder unterscheiden sich – bitte einzeln zusammenführen").format(
+                    name=haupt.get("name")))
+        except BwFehler:
+            for d in alle:
+                _vergessen(d)
+            raise
+
+        def gewaehlt(k: str) -> dict | None:
+            return nach_id.get(w.get(k))
+
+        vorher = [copy.deepcopy(d) for d in alle]
         login = haupt.setdefault("login", {})
-        haupt_uris = [dict(u) for u in login.get("uris") or [] if u]      # Abgleich-Regeln (match) behalten
-        uris = [u.get("uri") for u in haupt_uris]
-        notizen = [haupt.get("notes")] if haupt.get("notes") else []
-        felder = list(haupt.get("fields") or [])
-        gesehen = {login.get("password")} | {f.get("value") for f in felder if f.get("type") == 1}
-        feldnamen = {(f.get("name"), f.get("value")) for f in felder}
+        if (q := gewaehlt("name")) is not None:
+            haupt["name"] = q.get("name")
+        if (q := gewaehlt("benutzer")) is not None and (q.get("login") or {}).get("username"):
+            login["username"] = q["login"]["username"]
+        elif not login.get("username"):
+            login["username"] = next(((a.get("login") or {}).get("username") for a in andere
+                                      if (a.get("login") or {}).get("username")), None)
+        alt_pw = login.get("password")
+        if (q := gewaehlt("passwort")) is not None and (q.get("login") or {}).get("password"):
+            login["password"] = q["login"]["password"]
+        elif not login.get("password"):
+            login["password"] = next(((a.get("login") or {}).get("password") for a in andere
+                                      if (a.get("login") or {}).get("password")), None)
+        # Adressen samt Abgleich-Regeln (match) vereinen – EN: unite addresses incl. match rules
+        haupt_uris = [dict(u) for u in login.get("uris") or [] if u and u.get("uri")]
+        gesehen_uri = {u["uri"] for u in haupt_uris}
         for a in andere:
-            al = a.get("login") or {}
-            uris += [u.get("uri") for u in al.get("uris") or []]
-            if not login.get("totp") and al.get("totp"):
-                login["totp"] = al["totp"]
-            pw = al.get("password")
+            for u in (a.get("login") or {}).get("uris") or []:
+                if u and u.get("uri") and u["uri"] not in gesehen_uri:
+                    gesehen_uri.add(u["uri"])
+                    haupt_uris.append({"match": u.get("match"), "uri": u["uri"]})
+        login["uris"] = haupt_uris
+        # Einmalcode: gewählter, sonst eigener, sonst der erste vorhandene
+        alt_totp = login.get("totp")
+        if (q := gewaehlt("totp")) is not None:
+            login["totp"] = (q.get("login") or {}).get("totp")
+        elif not login.get("totp"):
+            login["totp"] = next(((a.get("login") or {}).get("totp") for a in andere
+                                  if (a.get("login") or {}).get("totp")), None)
+        # Notizen: gewählte allein oder alle (ohne Wiederholung)
+        if w.get("notizen") and w["notizen"] != "alle" and (q := gewaehlt("notizen")) is not None:
+            haupt["notes"] = q.get("notes")
+        else:
+            notizen: list[str] = []
+            for d in alle:
+                n = (d.get("notes") or "").strip()
+                if n and not any(n in x for x in notizen):
+                    notizen.append(n)
+            haupt["notes"] = "\n\n".join(notizen) or None
+        # eigene Felder vereinen; bei gewählten Konflikten nur den gewählten Wert behalten
+        felder = [dict(f) for f in haupt.get("fields") or []]
+        paare = {(f.get("name"), f.get("value")) for f in felder}
+        for a in andere:
+            for f in a.get("fields") or []:
+                if f.get("type") != 3 and (f.get("name"), f.get("value")) not in paare:   # 3 = verknüpft
+                    paare.add((f.get("name"), f.get("value")))
+                    felder.append(dict(f))
+        def erster(d: dict, name: str):
+            return next((f.get("value") for f in d.get("fields") or [] if f.get("name") == name
+                         and f.get("type") != 3 and f.get("value")), None)
+
+        for k, i in w.items():
+            if not k.startswith("feld:") or i not in nach_id:
+                continue
+            name = k[5:]
+            wert = erster(nach_id[i], name)
+            if wert is None:
+                continue
+            # nur die im Dialog angebotenen Werte stehen zur Wahl; weitere gleichnamige Felder bleiben,
+            # verborgene Verlierer bleiben als „<Name> (Dublette)“ erhalten
+            # EN: only offered values compete; other same-named fields stay; hidden losers are kept
+            angeboten = {erster(d, name) for d in alle} - {None, wert}
+            erster_treffer = True
+            neu = []
+            for f in felder:
+                if f.get("name") != name:
+                    neu.append(f)
+                elif f.get("value") == wert:
+                    if erster_treffer:
+                        neu.append(f)
+                        erster_treffer = False
+                elif f.get("value") in angeboten:
+                    if f.get("type") == 1:
+                        neu.append({**f, "name": f"{name} (Dublette)"})
+                else:
+                    neu.append(f)
+            felder = neu
+        # nicht gewählte Passwörter und Einmalcodes als verborgene Felder erhalten
+        gesehen = {login.get("password")} | {f.get("value") for f in felder if f.get("type") == 1}
+        for pw in [alt_pw, *[(a.get("login") or {}).get("password") for a in andere]]:
             if pw and pw not in gesehen:
                 gesehen.add(pw)
                 felder.append({"name": FELD_DUBLETTE, "value": pw, "type": 1, "linkedId": None})
-            for f in a.get("fields") or []:
-                if (f.get("name"), f.get("value")) not in feldnamen and f.get("type") != 3:   # 3 = verknüpft
-                    feldnamen.add((f.get("name"), f.get("value")))
-                    felder.append(dict(f))
-            if a.get("notes") and a["notes"] not in notizen:
-                notizen.append(a["notes"])
-        login["uris"] = haupt_uris + _uris([u for u in uris if u not in {h.get("uri") for h in haupt_uris}])
+        for t in [alt_totp, *[(a.get("login") or {}).get("totp") for a in andere]]:
+            if t and t != login.get("totp") and t not in gesehen:
+                gesehen.add(t)
+                felder.append({"name": FELD_TOTP_DUBLETTE, "value": t, "type": 1, "linkedId": None})
         haupt["fields"] = felder
-        haupt["notes"] = "\n\n".join(notizen) or None
+        # Ordner, Favorit, Nachfrage beim Anzeigen
+        if (q := gewaehlt("ordner")) is not None:
+            haupt["folderId"] = q.get("folderId")
+        elif not haupt.get("folderId"):
+            haupt["folderId"] = next((a.get("folderId") for a in andere if a.get("folderId")), None)
+        if any(a.get("favorite") for a in andere):
+            haupt["favorite"] = True
+        haupt["reprompt"] = max(int(d.get("reprompt") or 0) for d in alle)
         try:
             r = self._schreiben("PUT", f"/object/item/{behalten_id}", haupt)
         except BaseException:
@@ -339,10 +623,10 @@ class Schreiber(Ziel):
                 v.clear()
             raise
         finally:
-            for d in [haupt, *andere]:
-                (d.get("login") or {})["password"] = None
-                d["passwordHistory"] = d["fields"] = None
+            for d in alle:
+                _vergessen(d)
             felder.clear()
+            gesehen.clear()
         rev = r.get("revisionDate")
         _vergessen(r)
         # ab hier hat sich der Tresor verändert: sofort ins Journal, auch wenn das Löschen scheitert
@@ -568,41 +852,146 @@ class KeePassZiel(Ziel):
             return Aktion("ersetzt", tr("Passwort von „{name}“ ersetzt").format(name=e.title))
         return self._ausfuehren(arbeit)
 
-    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str]) -> Aktion:
+    _SONDER = ("KP2A_URL", "URL_", "KPEX_PASSKEY", "otp", "TimeOtp", "HmacOtp", FELD_DUBLETTE, FELD_TOTP_DUBLETTE)
+
+    def _kp_dubletten(self, kp, behalten_id: str, weg_ids: list[str]) -> list:
         if not weg_ids or behalten_id in weg_ids:
             raise BwFehler(tr("Nichts zusammenzuführen"))
+        alle = [self._eintrag(kp, i) for i in [behalten_id, *weg_ids]]
+        papierkorb = getattr(kp, "recyclebin_group", None)
+        for e in alle:
+            if papierkorb is not None and e.group == papierkorb:
+                raise VonHandNoetig(tr("„{name}“ liegt schon im Papierkorb – bitte neu einlesen").format(name=e.title))
+        for e in alle[1:]:
+            if e.attachments or any(k.startswith("KPEX_PASSKEY") for k in e.custom_properties or {}):
+                raise VonHandNoetig(tr("„{name}“ hat einen Passkey oder Anhang – bitte von Hand zusammenführen").format(
+                    name=e.title))
+        return alle
+
+    def _kp_merkmale(self, e) -> Merkmale:
+        eigene = e.custom_properties or {}
+        pfad = "/".join(x for x in (e.group.path if e.group is not None else []) if x)
+        d = e.mtime
+        return Merkmale(str(e.uuid), (e.title or "").strip(), e.password or "", e.otp or "", e.notes or "",
+                        [(k, v or "", 1 if e.is_custom_property_protected(k) else 0) for k, v in eigene.items()
+                         if not k.startswith(self._SONDER)],
+                        pfad, pfad, d.strftime("%d.%m.%Y") if d else "", e.username or "",
+                        ([e.url] if e.url else []) + [v for k, v in eigene.items() if k.startswith("KP2A_URL") and v])
+
+    def zusammenfuehren_pruefen(self, behalten_id: str, weg_ids: list[str]) -> Vergleich:
+        kp, _vorher = self._vorbereiten()
+        return vergleich([self._kp_merkmale(e) for e in self._kp_dubletten(kp, behalten_id, weg_ids)])
+
+    def zusammenfuehren(self, behalten_id: str, weg_ids: list[str], wahl: dict[str, str] | None = None,
+                        nur_ohne_konflikt: bool = False) -> Aktion:
+        if nur_ohne_konflikt and self.zusammenfuehren_pruefen(behalten_id, weg_ids).konflikte:
+            raise VonHandNoetig(tr("Felder unterscheiden sich – bitte einzeln zusammenführen"))
+        w = dict(wahl or {})
 
         def arbeit(kp):
             from pykeepass.exceptions import UnableToSendToRecycleBin
-            haupt = self._eintrag(kp, behalten_id)
-            andere = [self._eintrag(kp, i) for i in weg_ids]
-            for a in andere:
-                if a.attachments or any(k.startswith("KPEX_PASSKEY") for k in a.custom_properties or {}):
-                    raise BwFehler(tr("„{name}“ hat einen Passkey oder Anhang – bitte von Hand zusammenführen").format(
-                        name=a.title))
+            alle = self._kp_dubletten(kp, behalten_id, weg_ids)
+            haupt, andere = alle[0], alle[1:]
+            nach_id = {str(e.uuid): e for e in alle}
             an = kp.tree.find("Meta/RecycleBinEnabled")
             if an is not None and (an.text or "").strip().lower() == "false":
                 raise BwFehler(tr("KeePass-Papierkorb ist ausgeschaltet – bitte von Hand zusammenführen"))
-            eigene = haupt.custom_properties or {}
-            gesehen = {haupt.password} | {v for k, v in eigene.items() if k.startswith(FELD_DUBLETTE)}
-            n = sum(1 for k in eigene if k.startswith(FELD_DUBLETTE))
+
+            def gewaehlt(k):
+                return nach_id.get(w.get(k))
+
             haupt.save_history()
+            if (q := gewaehlt("name")) is not None and q.title:
+                haupt.title = q.title
+            if (q := gewaehlt("benutzer")) is not None and q.username:
+                haupt.username = q.username
+            elif not haupt.username and any(a.username for a in andere):
+                haupt.username = next(a.username for a in andere if a.username)
+            alt_pw, alt_otp = haupt.password, haupt.otp
+            if (q := gewaehlt("passwort")) is not None and q.password:
+                haupt.password = q.password
+            elif not haupt.password and any(a.password for a in andere):
+                haupt.password = next(a.password for a in andere if a.password)
+            if (q := gewaehlt("totp")) is not None and q.otp:
+                haupt.otp = q.otp
+            elif not haupt.otp and (t := next((a.otp for a in andere if a.otp), None)):
+                haupt.otp = t
+            if w.get("notizen") and w["notizen"] != "alle" and (q := gewaehlt("notizen")) is not None:
+                haupt.notes = q.notes or ""
+            else:
+                notizen: list[str] = []
+                for e in alle:
+                    n = (e.notes or "").strip()
+                    if n and not any(n in x for x in notizen):
+                        notizen.append(n)
+                if notizen or haupt.notes:
+                    haupt.notes = "\n\n".join(notizen)
+
+            def frei(name: str) -> str:
+                eigene = haupt.custom_properties or {}
+                if name not in eigene:
+                    return name
+                i = 2
+                while f"{name} {i}" in eigene:
+                    i += 1
+                return f"{name} {i}"
+
+            def geschuetzt(e, k) -> bool:
+                return k in (e.custom_properties or {}) and bool(e.is_custom_property_protected(k))
+
+            alte_pws = [alt_pw, *[a.password for a in andere]]
+            alte_otps = [alt_otp, *[a.otp for a in andere]]
+            # gewählte Felder: Werte aller Einträge vor dem Zusammenführen merken
+            gewaehlte = {k[5:]: [(e, (e.custom_properties or {}).get(k[5:])) for e in alle]
+                         for k, i in w.items() if k.startswith("feld:") and i in nach_id}
             for a in andere:
                 fremd = a.custom_properties or {}
                 self._url_setzen(haupt, ([a.url] if a.url else []) +
-                                 [v for k, v in fremd.items() if k.startswith("KP2A_URL")])
-                if not haupt.otp and a.otp:
-                    haupt.otp = a.otp
-                if a.notes and a.notes not in (haupt.notes or ""):
-                    haupt.notes = "\n\n".join(x for x in (haupt.notes, a.notes) if x)
-                if a.password and a.password not in gesehen:
-                    gesehen.add(a.password)
-                    n += 1
-                    haupt.set_custom_property(FELD_DUBLETTE if n == 1 else f"{FELD_DUBLETTE} {n}", a.password,
-                                              protect=True)
+                                 [v for k, v in fremd.items() if k.startswith(("KP2A_URL", "URL_"))])
                 for k, v in fremd.items():
-                    if not k.startswith(("KP2A_URL", FELD_DUBLETTE)) and k not in (haupt.custom_properties or {}):
-                        haupt.set_custom_property(k, v, protect=a.is_custom_property_protected(k))
+                    if not v:
+                        continue
+                    if k.startswith(FELD_DUBLETTE):
+                        alte_pws.append(v)
+                        continue
+                    if k.startswith(FELD_TOTP_DUBLETTE):
+                        alte_otps.append(v)
+                        continue
+                    if k.startswith(self._SONDER) or k in gewaehlte:
+                        continue
+                    eigene = haupt.custom_properties or {}
+                    if not eigene.get(k):
+                        haupt.set_custom_property(k, v, protect=geschuetzt(a, k))      # leer → auffüllen
+                    elif eigene[k] != v and v not in [x for n, x in eigene.items() if n.startswith(k)]:
+                        # ohne Wahl nichts verlieren: als „<Name> (Dublette)“ dazulegen
+                        haupt.set_custom_property(frei(f"{k} (Dublette)"), v, protect=geschuetzt(a, k))
+            for name, werte in gewaehlte.items():
+                q = nach_id[w[f"feld:{name}"]]
+                wert = (q.custom_properties or {}).get(name)
+                if not wert:
+                    continue
+                schutz = any(geschuetzt(e, name) for e, _v in werte)
+                haupt.set_custom_property(name, wert, protect=schutz)
+                schon = {wert}
+                for e, v in werte:
+                    if v and v not in schon and geschuetzt(e, name):      # verborgene Verlierer behalten
+                        schon.add(v)
+                        haupt.set_custom_property(frei(f"{name} (Dublette)"), v, protect=True)
+            eigene = haupt.custom_properties or {}
+            gesehen = {haupt.password} | {v for k, v in eigene.items() if k.startswith(FELD_DUBLETTE)}
+            for pw in alte_pws:
+                if pw and pw not in gesehen:
+                    gesehen.add(pw)
+                    haupt.set_custom_property(frei(FELD_DUBLETTE), pw, protect=True)
+            gesehen_otp = {haupt.otp} | {v for k, v in (haupt.custom_properties or {}).items()
+                                         if k.startswith(FELD_TOTP_DUBLETTE)}
+            for t in alte_otps:
+                if t and t not in gesehen_otp:
+                    gesehen_otp.add(t)
+                    haupt.set_custom_property(frei(FELD_TOTP_DUBLETTE), t, protect=True)
+            if (q := gewaehlt("ordner")) is not None and q.group is not None and q.group != haupt.group:
+                kp.move_entry(haupt, q.group)
+            for a in andere:
                 try:
                     kp.trash_entry(a)
                 except UnableToSendToRecycleBin as e:

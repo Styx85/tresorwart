@@ -9,7 +9,7 @@ gegen den Prüfwert vom Abgleich geprüft und gleich nach dem Schreiben wieder v
 
 from __future__ import annotations
 
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from tresorwart import abgleich, bereinigen, fremdquellen, modell, pruefung, schreiben
 from tresorwart.zeilen import textzeile
@@ -43,6 +43,21 @@ KAT_HILFE = {
 # Kategorien mit Häkchen und Sammel-Knopf (abweichend = älter: nur einzeln, mit Warnung)
 # EN: categories with checkboxes and bulk button (differing = older: one at a time, with warning)
 SAMMEL_KATEGORIEN = (abgleich.FEHLT, abgleich.NEUER)
+
+
+def eintrag_merkmale(e, behalten=None) -> str:
+    """„Name · Benutzer · Notizen · Einmalcode …“ – was ein Eintrag mitbringt (ohne Inhalte).
+    EN: what an entry carries (no contents)."""
+    teile = [e.name or tr("(ohne Namen)"), e.benutzer or tr("(ohne Benutzer)")]
+    if behalten is not None and e is not behalten:
+        teile.append(tr("gleiches Passwort") if e.pw_sha1 == behalten.pw_sha1 else tr("anderes Passwort"))
+    for da, text in ((e.hat_notizen, tr("Notizen")), (e.hat_totp, tr("Einmalcode")), (e.hat_felder, tr("eigene Felder")),
+                     (e.hat_passkey, tr("Passkey")), (e.hat_anhang, tr("Anhang"))):
+        if da:
+            teile.append(text)
+    if e.pw_geaendert:
+        teile.append(tr("geändert {datum:%d.%m.%Y}").format(datum=e.pw_geaendert))
+    return " · ".join(teile)
 
 
 class AbgleichSeite:
@@ -524,6 +539,8 @@ class AbgleichSeite:
             self.lecks = None
             if sichtbar():
                 self.zeigen()
+            elif self.f._auf_uebersicht and self.f.ausgewaehlt is None and self.f.bw.entsperrt:
+                self.f._uebersicht_zeigen()      # Zusammenfassung „Andere Speicher“ aktualisieren
             hashes = [fu.pw_sha1 for fu in self.ergebnis.funde if fu.pw_sha1]
             from tresorwart.fenster import im_hintergrund
             im_hintergrund(lambda: self.f.hibp.pruefe(hashes), lecks_da, lambda _e: None)
@@ -568,7 +585,7 @@ class AbgleichSeite:
         return gen == self._gen and self.f.bw.entsperrt
 
     def _bestaetigen(self, titel: str, text: str, pw_quellen: list[fremdquellen.Quelle], los, knopf: str,
-                     fehlertext: str = ""):
+                     fehlertext: str = "", extra: Gtk.Widget | None = None):
         """Vorschau + Bestätigung; fragt bei Bedarf die Hauptpasswörter der Nebenspeicher ab."""
         d = Adw.AlertDialog(heading=titel, body=(fehlertext + "\n\n" if fehlertext else "") + text)
         d.add_response("abbrechen", tr("Abbrechen"))
@@ -589,6 +606,8 @@ class AbgleichSeite:
                 felder[q.schluessel] = e
                 liste.append(e)
             d.set_extra_child(box)
+        elif extra is not None:
+            d.set_extra_child(extra)
         gen = self._gen
         erledigt = []
 
@@ -1009,30 +1028,187 @@ class AbgleichSeite:
         self._bestaetigen(tr("Passwörter im Haupttresor ersetzen?"), text, self._pw_quellen(q for _, q, _, _ in stellen),
                           los, tr("Ersetzen"), fehlertext)
 
+    # --- Dubletten gesammelt zusammenführen (nur eindeutige Gruppen)
+    def gruppe_zusammenfuehren_fragen(self, gruppe: list):
+        """Eine Konto-Gruppe aus der Prüfansicht (jüngster Eintrag zuerst) einzeln zusammenführen."""
+        e0 = gruppe[0]
+        self.zusammenfuehren_fragen(abgleich.Dublette((e0.domains or e0.hosts or [""])[0], e0.benutzer,
+                                                      [e.id for e in gruppe], len({e.pw_sha1 for e in gruppe}) == 1),
+                                    geordnet=True)
+
+    def dubletten_sammeln_fragen(self, gruppen: list, fehlertext: str = ""):
+        if self.schreibt:
+            self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal"))
+            return
+        da = {e.id for e in self.f.eintraege}
+        gruppen = [g for g in gruppen if abgleich.eindeutig(g) and all(e.id in da for e in g)]
+        if not gruppen:
+            self.f._toast(tr("Keine eindeutigen doppelten Einträge – bitte neu einlesen"))
+            return
+        n_g, n_weg = len(gruppen), sum(len(g) - 1 for g in gruppen)
+        text = ntr("{n} Konto mit doppelten Einträgen wird zusammengeführt, {weg} Eintrag kommt in den Papierkorb:",
+                   "{n} Konten mit doppelten Einträgen werden zusammengeführt, {weg} Einträge kommen in den Papierkorb:",
+                   n_g).format(n=n_g, weg=n_weg) + "\n"
+        text += self._liste([tr("{seite} · {benutzer}: „{name}“ bleibt, {weg} weg").format(
+            seite=(g[0].domains or g[0].hosts or ["?"])[0], benutzer=g[0].benutzer, name=g[0].name, weg=len(g) - 1)
+            for g in gruppen], 12)
+        text += "\n\n" + tr("Nur eindeutige Fälle: dieselben Adressen, gleicher Benutzer, gleiches Passwort. Behalten "
+                             "wird jeweils der jüngste Eintrag; Adressen, Ordner und Favorit der anderen kommen hinein. "
+                             "Unterscheidet sich irgendein Feld (Name, Notizen, Einmalcode, eigene Felder, Ordner), "
+                             "wird das Konto übersprungen und bleibt zum Prüfen. Die anderen Einträge landen im "
+                             "Papierkorb und lassen sich dort wiederherstellen.")
+        if n_g > schreiben.JOURNAL_LAENGE:
+            text += " " + tr("Der Knopf „Rückgängig“ gilt nur für die letzten {n}; alles andere holt man aus dem "
+                             "Papierkorb zurück.").format(n=schreiben.JOURNAL_LAENGE)
+        text += " " + tr("Das kann bei vielen Einträgen einige Minuten dauern; Sperren bricht ab.")
+        ziel = self._ziel()
+
+        def los(_pws):
+            uebersprungen = []
+
+            def arbeit(abbruch):
+                fertig = []
+                try:
+                    for g in gruppen:
+                        abbruch.pruefen()
+                        try:
+                            fertig.append(ziel.zusammenfuehren(g[0].id, [e.id for e in g[1:]], nur_ohne_konflikt=True))
+                        except schreiben.VonHandNoetig:
+                            uebersprungen.append(g[0].name)
+                except Exception as e:
+                    e.teilweise = fertig
+                    raise
+                return fertig
+
+            def erledigt(_a):
+                if uebersprungen:
+                    n = len(uebersprungen)
+                    self.f._toast(ntr("{n} Konto übersprungen (abweichende Felder, Passkey oder Anhang) – "
+                                      "bitte einzeln zusammenführen",
+                                      "{n} Konten übersprungen (abweichende Felder, Passkey oder Anhang) – "
+                                      "bitte einzeln zusammenführen", n).format(n=n))
+            self._ausfuehren(ziel, arbeit, erledigt, lambda t: self.dubletten_sammeln_fragen(gruppen, t))
+        # Übersetzer: Knopf im Bestätigungsdialog, führt viele Dubletten zusammen
+        self._bestaetigen(tr("Doppelte Einträge zusammenführen?"), text, [], los, tr("Zusammenführen"), fehlertext)
+
     # --- Dubletten zusammenführen
-    def zusammenfuehren_fragen(self, d: abgleich.Dublette):
+    def zusammenfuehren_fragen(self, d: abgleich.Dublette, geordnet: bool = False):
+        """Erst die beteiligten Einträge vollständig vergleichen, dann bei Abweichungen fragen.
+        geordnet: d.tresor_ids steht schon in der Reihenfolge der Liste (erster = bleibt).
+        EN: compare the entries fully first, then ask about differences."""
+        if self.schreibt:
+            self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal"))
+            return
         es = [e for e in self.f.eintraege if e.id in d.tresor_ids]
         if len(es) < 2:
             self.f._toast(tr("Dublette nicht mehr da – bitte neu einlesen"))
             return
-        es.sort(key=lambda e: (e.pw_geaendert is not None, e.pw_geaendert.timestamp() if e.pw_geaendert else 0),
-                reverse=True)
+        if geordnet:
+            es.sort(key=lambda e: d.tresor_ids.index(e.id))
+        else:
+            es.sort(key=lambda e: (e.pw_geaendert is not None, e.pw_geaendert.timestamp() if e.pw_geaendert else 0,
+                                   e.id), reverse=True)
         behalten, weg = es[0], es[1:]
-        text = (tr("Behalten wird „{eintrag}“ (Passwort zuletzt geändert {datum:%d.%m.%Y}).").format(
-                    eintrag=behalten.name, datum=behalten.pw_geaendert) if behalten.pw_geaendert
-                else tr("Behalten wird „{eintrag}“ (Passwort zuletzt geändert unbekannt).").format(
-                    eintrag=behalten.name))
-        text += ("\n" + tr("Übernommen werden Adressen, Einmalcodes, Notizen und eigene Felder aus:") + "\n"
-                 + self._liste([e.name for e in weg])
-                 + "\n\n" + tr("Abweichende Passwörter bleiben als verborgene Felder erhalten; die übrigen Einträge "
-                                "kommen in den Papierkorb. Einträge mit Passkey oder Anhang bitte von Hand "
-                                "zusammenführen."))
         ziel = self._ziel()
+        gen = self._gen
 
-        def los(_pws):
+        def da(konflikte):
+            if self._gueltig(gen):
+                self._zusammenfuehren_dialog(d, behalten, weg, ziel, konflikte)
+
+        def fehler(e):
+            if self._gueltig(gen):
+                self.f._toast(str(e) if isinstance(e, schreiben.BwFehler)
+                              else tr("Vergleich fehlgeschlagen ({fehler})").format(fehler=type(e).__name__))
+        self.f._bw(lambda: ziel.zusammenfuehren_pruefen(behalten.id, [e.id for e in weg]), da, fehler)
+
+    def _zusammenfuehren_dialog(self, d, behalten, weg, ziel, v: schreiben.Vergleich):
+        """Vergleichstabelle: je Feld eine Zeile, je Eintrag eine Spalte; wo sich Werte unterscheiden,
+        wird in der Zeile gewählt (vorgewählt: der Eintrag, der bleibt).
+        EN: comparison table: one row per field, one column per entry; choose where values differ."""
+        n = len(v.spalten)
+        grid = Gtk.Grid(column_spacing=18, row_spacing=10, margin_top=12, margin_bottom=12,
+                        margin_start=18, margin_end=18)
+
+        def lab(text, klassen=(), breite=28):
+            return Gtk.Label(label=text, xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                             max_width_chars=breite, width_chars=min(breite, 22), css_classes=list(klassen))
+
+        # Kopf: Spaltennamen, „bleibt“ / „in den Papierkorb“
+        for j, (_i, name, unter) in enumerate(v.spalten):
+            kopf = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            kopf.append(lab(name, ["heading"]))
+            kopf.append(lab(tr("bleibt") if j == 0 else tr("kommt in den Papierkorb"),
+                            ["caption", "success" if j == 0 else "dim-label"]))
+            if unter:
+                kopf.append(lab(unter, ["caption", "dim-label"]))
+            grid.attach(kopf, j + 1, 0, 1, 1)
+        grid.attach(Gtk.Separator(), 0, 1, n + 1, 1)
+        knoepfe: dict[str, list[tuple[Gtk.CheckButton, str]]] = {}
+        zeile_nr = 2
+        for z in v.zeilen:
+            links = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            links.append(lab(z.titel, ["heading"] if z.wahl else ["dim-label"], 16))
+            grid.attach(links, 0, zeile_nr, 1, 1)
+            liste = []
+            erste = None
+            for j, w in enumerate(z.werte):
+                if z.wahl and w not in ("–", ""):
+                    cb = Gtk.CheckButton(child=lab(w))
+                    if erste is None:
+                        erste = cb
+                    else:
+                        cb.set_group(erste)
+                    liste.append((cb, v.spalten[j][0]))
+                    grid.attach(cb, j + 1, zeile_nr, 1, 1)
+                else:
+                    grid.attach(lab(w, [] if z.wahl or j == 0 else ["dim-label"]), j + 1, zeile_nr, 1, 1)
+            if z.wahl:
+                if z.mit_alle:
+                    alle_cb = Gtk.CheckButton(child=lab(tr("alle zusammen"), ["caption"], 16))
+                    alle_cb.set_group(erste)
+                    links.append(alle_cb)
+                    liste.append((alle_cb, "alle"))
+                    alle_cb.set_active(True)
+                else:
+                    (next((cb for cb, i in liste if i == behalten.id), None) or liste[0][0]).set_active(True)
+                knoepfe[z.schluessel] = liste
+            zeile_nr += 1
+        hinweis = tr("Fett = Werte unterscheiden sich: bitte wählen, was gelten soll. Alles andere wird vereint: "
+                     "Adressen, Notizen und Felder kommen dazu, Leeres wird aufgefüllt. Nicht gewählte Passwörter, "
+                     "Einmalcodes und verborgene Felder bleiben als verborgenes Feld „… (Dublette)“ erhalten. "
+                     "Gleicher Buchstabe = gleiches Passwort.")
+        grid.attach(Gtk.Separator(), 0, zeile_nr, n + 1, 1)
+        grid.attach(lab(hinweis, ["caption", "dim-label"], 30 + 24 * n), 0, zeile_nr + 1, n + 1, 1)
+
+        sw = Gtk.ScrolledWindow(child=grid, propagate_natural_height=True, propagate_natural_width=True,
+                                max_content_height=560, max_content_width=1100, vexpand=True)
+        abbr = Gtk.Button(label=tr("Abbrechen"))
+        los_k = Gtk.Button(label=tr("Zusammenführen"), css_classes=["suggested-action"])
+        leiste = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_top=6, margin_bottom=12, margin_end=18)
+        leiste.append(abbr)
+        leiste.append(los_k)
+        kopfzeile = Adw.HeaderBar(show_end_title_buttons=True)
+        tv = Adw.ToolbarView(content=sw)
+        tv.add_top_bar(kopfzeile)
+        tv.add_bottom_bar(leiste)
+        dlg = Adw.Dialog(title=tr("Dubletten zusammenführen"), child=tv,
+                         content_width=min(1100, 200 + 260 * n), content_height=640)
+        gen = self._gen
+
+        def los(*_a):
+            wahl = {k: next((i for cb, i in liste if cb.get_active()), None) for k, liste in knoepfe.items()}
+            wahl = {k: x for k, x in wahl.items() if x}
+            dlg.close()
+            if not self._gueltig(gen):
+                return
+            if self.schreibt:
+                self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal"))
+                return
+
             def arbeit(abbruch):
                 abbruch.pruefen()
-                return [ziel.zusammenfuehren(behalten.id, [e.id for e in weg])]
+                return [ziel.zusammenfuehren(behalten.id, [e.id for e in weg], wahl)]
 
             def erledigt(_a):
                 if self.ergebnis is not None and d in self.ergebnis.dubletten:
@@ -1042,9 +1218,10 @@ class AbgleichSeite:
                 if self.ergebnis is not None and d not in self.ergebnis.dubletten:
                     self.ergebnis.dubletten.append(d)
             self._ausfuehren(ziel, arbeit, erledigt, lambda _t: None, rueck)
-        # Übersetzer: Knopf im Bestätigungsdialog, führt die Dubletten zusammen
-        self._bestaetigen(tr("Dubletten zusammenführen?"), text, [], los, tr("Zusammenführen"))
-
+        los_k.connect("clicked", los)
+        abbr.connect("clicked", lambda *_: dlg.close())
+        dlg.set_default_widget(los_k)
+        dlg.present(self.f)
 
     # ------------------------------------------------------------------ Bereinigen
     def _kandidaten(self, q) -> list[tuple[abgleich.Fund, str]]:

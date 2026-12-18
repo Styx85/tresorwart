@@ -48,6 +48,11 @@ class FalschesPasswort(BwFehler):
     """Hauptpasswort (oder Schlüsseldatei) falsch – erkannt am Typ, nicht am (übersetzten) Text."""
 
 
+class VonHandNoetig(BwFehler):
+    """Passkey oder Anhang: nicht automatisch zusammenführen – beim Sammel-Zusammenführen überspringen.
+    EN: passkey or attachment: do not merge automatically – skipped when merging in bulk."""
+
+
 class SchonVorhanden(BwFehler):
     """Den Zugang gibt es im Ziel schon (Browser): bei Mehrfach-Übernahme überspringen."""
 

@@ -16,7 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from tresorwart import fremdquellen
+from tresorwart import domains, fremdquellen
 from tresorwart.fremdquellen import FremdEintrag
 from tresorwart.i18n import tr
 from tresorwart.modell import Eintrag
@@ -118,6 +118,51 @@ def dubletten(tresor: list[Eintrag]) -> list[Dublette]:
         if len(ids) > 1:
             out.append(Dublette(d, es[0].benutzer or b, ids, len({e.pw_sha1 for e in es}) == 1))
     return out
+
+
+def dubletten_gruppen(tresor: list[Eintrag]) -> list[list[Eintrag]]:
+    """Dubletten zu Konten zusammengefasst: Einträge, die über eine gemeinsame Seite + Benutzer
+    verbunden sind, bilden eine Gruppe (auch über mehrere Seiten hinweg). Jüngstes Passwort zuerst.
+    EN: duplicates grouped into accounts: entries connected via a shared site + user form one group
+    (also across several sites). Youngest password first."""
+    nach_id = {e.id: e for e in tresor}
+    wurzel: dict[str, str] = {}
+
+    def finde(x: str) -> str:
+        while wurzel.setdefault(x, x) != x:
+            wurzel[x] = wurzel[wurzel[x]]
+            x = wurzel[x]
+        return x
+    for d in dubletten(tresor):
+        for i in d.tresor_ids[1:]:
+            wurzel[finde(i)] = finde(d.tresor_ids[0])
+    gruppen: dict[str, list[Eintrag]] = defaultdict(list)
+    for i in list(wurzel):
+        if i in nach_id:
+            gruppen[finde(i)].append(nach_id[i])
+    out = []
+    for es in gruppen.values():
+        if len(es) > 1:
+            es.sort(key=lambda e: (e.pw_geaendert is not None, e.pw_geaendert.timestamp() if e.pw_geaendert else 0,
+                                   e.id), reverse=True)
+            out.append(es)
+    out.sort(key=lambda es: ((es[0].domains or [""])[0], es[0].benutzer.casefold()))
+    return out
+
+
+def eindeutig(gruppe: list[Eintrag]) -> bool:
+    """Ohne Rückfrage je Gruppe zusammenführbar: gleiches Passwort, Benutzer nicht leer (sonst können es
+    verschiedene Konten sein), kein Passkey/Anhang, nichts Geteiltes.
+    EN: mergeable in bulk: same password, non-empty user (else they may be different accounts),
+    no passkey/attachment, nothing shared."""
+    hosts = {tuple(sorted(e.hosts)) for e in gruppe}
+    return (len({e.pw_sha1 for e in gruppe}) == 1 and gruppe[0].pw_sha1 is not None
+            and all(_norm(e.benutzer) for e in gruppe)
+            # dieselben Adressen: a.myfritz.net/b.myfritz.net oder eigene Subdomains sind oft verschiedene Konten
+            # EN: identical hosts: a.myfritz.net/b.myfritz.net or own subdomains are often different accounts
+            and len(hosts) == 1 and bool(gruppe[0].hosts)
+            and not any(domains.ist_lokal(h) for h in gruppe[0].hosts)
+            and not any(e.hat_passkey or e.hat_anhang or e.geteilt for e in gruppe))
 
 
 def abgleichen(tresor: list[Eintrag], fremd: list[FremdEintrag]) -> Ergebnis:
