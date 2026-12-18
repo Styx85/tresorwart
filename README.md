@@ -1,4 +1,8 @@
-# Tresorwart
+<p align="center">
+  <img src="data/icons/hicolor/scalable/apps/io.github.Styx85.Tresorwart.svg" width="128" height="128" alt="Tresorwart icon">
+</p>
+
+<h1 align="center">Tresorwart</h1>
 
 *[Deutsch](README.de.md)*
 
