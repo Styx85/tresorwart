@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Tresorwart
+GenericName=Password Health
+GenericName[de]=Passwort-Gesundheit
+Comment=Check your password vaults: leaks, weak and reused passwords, missing 2FA
+Comment[de]=Passwort-Tresore prüfen: Lecks, schwache und doppelte Passwörter, fehlende 2FA
+Exec=@BIN@
+Icon=io.github.Styx85.Tresorwart
+Terminal=false
+Categories=System;Security;GTK;GNOME;
+Keywords=password;Vaultwarden;Bitwarden;KeePass;2FA;passkey;security;
+Keywords[de]=Passwort;Vaultwarden;Bitwarden;KeePass;2FA;Passkey;Sicherheit;
+StartupNotify=true
+StartupWMClass=io.github.Styx85.Tresorwart
+Actions=demo;
+
+[Desktop Action demo]
+Name=Demo (made-up entries)
+Name[de]=Demo (erfundene Einträge)
+Exec=@BIN@ --demo

@@ -1,0 +1,5 @@
+testumgebung/
+__pycache__/
+.pytest_cache/
+tresorwart/locale/
+docs/PLAN.md

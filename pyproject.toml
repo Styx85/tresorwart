@@ -1,0 +1,13 @@
+[project]
+name = "tresorwart"
+version = "0.2.0"
+description = "Password health for Bitwarden/Vaultwarden, KeePass, browsers and the GNOME keyring (GTK 4 / libadwaita)"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = ["PyGObject", "requests", "zxcvbn"]
+
+[project.scripts]
+tresorwart = "tresorwart.app:main_cli"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,150 @@
+"""Datenmodell: ein Tresor-Eintrag ohne Klartext-Passwort."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from functools import cached_property
+
+from tresorwart import domains
+
+# Stufen in aufsteigender Dringlichkeit
+INFO, GELB, ROT = "info", "gelb", "rot"
+GRUEN, GRAU = "gruen", "grau"
+AMPEL_REIHENFOLGE = {ROT: 0, GELB: 1, GRUEN: 2, GRAU: 3}
+
+
+@dataclass(frozen=True)
+class Befund:
+    art: str          # "leck", "schwach", "mehrfach", "alt", "http", "2fa", "passkey", "kein_passwort", "lokal_http"
+    stufe: str        # ROT | GELB | INFO
+    text: str
+    link: str | None = None   # z. B. 2FA-Anleitung
+
+
+@dataclass
+class Eintrag:
+    id: str
+    name: str
+    benutzer: str
+    uris: list[str]
+    hat_passwort: bool
+    pw_sha1: str | None          # SHA-1 (hex, groß) – nur für HIBP und Mehrfach-Erkennung
+    staerke: int | None          # 0–4 (zxcvbn-Skala)
+    pw_geaendert: datetime | None
+    hat_totp: bool
+    hat_passkey: bool
+    befunde: list[Befund] = field(default_factory=list)
+    ampel: str = GRAU
+    wichtigkeit: int = 1          # 1 normal, 2 wichtig, 3 sehr wichtig
+    wichtigkeit_grund: str = ""
+    geteilt: bool = False         # gehört einer Bitwarden-Organisation: nie Ziel von Ersetzen/Zusammenführen
+
+    @cached_property
+    def hosts(self) -> list[str]:
+        out: list[str] = []
+        for u in self.uris:
+            h = domains.host_aus_uri(u)
+            if h and h not in out:
+                out.append(h)
+        return out
+
+    @cached_property
+    def domains(self) -> list[str]:
+        out: list[str] = []
+        for h in self.hosts:
+            d = domains.registrierbare_domain(h)
+            if d and d not in out:
+                out.append(d)
+        return out
+
+    @cached_property
+    def haupt_origin(self) -> str | None:
+        """Erster öffentlicher Host (mit Port, falls nicht Standard), bevorzugt aus einer https-Adresse."""
+        kandidaten = []
+        for u in self.uris:
+            h = domains.host_aus_uri(u)
+            if h and not domains.ist_lokal(h):
+                kandidaten.append((domains.schema_aus_uri(u) != "https", domains.origin_aus_uri(u)))
+        if not kandidaten:
+            return None
+        return sorted(kandidaten, key=lambda k: k[0])[0][1]
+
+    @cached_property
+    def suchtext(self) -> str:
+        return " ".join([self.name, self.benutzer, *self.hosts]).casefold()
+
+
+def _datum(text: str | None) -> datetime | None:
+    if not text:
+        return None
+    try:
+        d = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)   # immer vergleichbar (UTC)
+
+
+def sha1_hex(passwort: str) -> str:
+    return hashlib.sha1(passwort.encode("utf-8")).hexdigest().upper()
+
+
+def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
+    """Baut einen Eintrag aus einem `bw list items`-Objekt.
+
+    Das Klartext-Passwort wird nur hier kurz angefasst (Hash + Stärke) und
+    nicht im Eintrag gespeichert.
+    """
+    if item.get("type") != 1:  # nur Logins
+        return None
+    login = item.get("login") or {}
+    uris = [u.get("uri") for u in (login.get("uris") or []) if u and u.get("uri")]
+    pw = login.get("password") or ""
+    benutzer = login.get("username") or ""
+    name = item.get("name") or ""
+    hat_pw = bool(pw)
+    sha = sha1_hex(pw) if hat_pw else None
+    if not hat_pw and login.get("_sha1"):          # Firefox: Prüfwert im Leseprozess berechnet
+        hat_pw, sha = True, login["_sha1"]
+        staerke = login.get("_staerke")
+    elif hat_pw:
+        hinweise = [benutzer, name] + [domains.host_aus_uri(u) or "" for u in uris]
+        staerke = staerke_fn(pw, [h for h in hinweise if h])
+    else:
+        staerke = None
+    pw = None  # noqa: F841 – Referenz sofort aufgeben
+    return Eintrag(
+        id=item.get("id") or "",
+        name=name,
+        benutzer=benutzer,
+        uris=uris,
+        hat_passwort=hat_pw,
+        pw_sha1=sha,
+        staerke=staerke,
+        pw_geaendert=_datum(login.get("passwordRevisionDate")) or _datum(item.get("creationDate"))
+        or _datum(item.get("revisionDate")),
+        hat_totp=bool(login.get("totp")),
+        hat_passkey=bool(login.get("fido2Credentials")),
+        geteilt=bool(item.get("organizationId")),
+    )
+
+
+def aus_bw_liste(items: list[dict], staerke_fn) -> list[Eintrag]:
+    """Wandelt die Liste um und leert sie danach (Klartext nicht länger als nötig halten)."""
+    out = []
+    try:
+        for it in items:
+            e = aus_bw_item(it, staerke_fn)
+            if e is not None:
+                out.append(e)
+    finally:
+        for it in items:
+            if isinstance(it, dict) and isinstance(it.get("login"), dict):
+                it["login"].pop("password", None)
+                it["login"].pop("totp", None)
+                it["login"].pop("passwordHistory", None)
+            if isinstance(it, dict):
+                it.pop("passwordHistory", None)
+        items.clear()
+    return out

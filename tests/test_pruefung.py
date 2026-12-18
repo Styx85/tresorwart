@@ -1,0 +1,174 @@
+from datetime import datetime, timedelta, timezone
+
+from tresorwart import modell, pruefung, staerke
+from tresorwart.verzeichnis import Passkey, Verzeichnis, ZweiFA
+
+JETZT = datetime(2026, 12, 16, tzinfo=timezone.utc)
+
+
+def item(i, pw=None, uris=("https://example.com",), totp=None, fido=None, geaendert=None, name=None):
+    return {"id": f"id{i}", "type": 1, "name": name or f"Eintrag {i}",
+            "creationDate": (geaendert or JETZT).isoformat().replace("+00:00", "Z"),
+            "login": {"username": "max", "password": f"Xk7#pQ2!vLm9@zR4-{i}" if pw is None else pw, "totp": totp, "fido2Credentials": fido or [],
+                      "uris": [{"uri": u} for u in uris]}}
+
+
+def stark(_pw, _h):
+    return 4
+
+
+def test_kein_klartext_im_eintrag_und_liste_geleert():
+    items = [item(1, pw="geheim-123")]
+    es = modell.aus_bw_liste(items, stark)
+    assert items == []
+    assert all("geheim-123" not in repr(vars(e)) for e in es)
+    assert es[0].pw_sha1 == modell.sha1_hex("geheim-123")
+
+
+def test_nur_logins():
+    es = modell.aus_bw_liste([{"id": "n", "type": 2, "name": "Notiz"}, item(1)], stark)
+    assert [e.id for e in es] == ["id1"]
+
+
+def test_gruen_bei_gutem_passwort():
+    es = modell.aus_bw_liste([item(1)], stark)
+    pruefung.bewerten(es, lecks={}, jetzt=JETZT)
+    assert es[0].ampel == modell.GRUEN and es[0].befunde == []
+
+
+def test_leck_rot():
+    es = modell.aus_bw_liste([item(1, pw="password")], stark)
+    pruefung.bewerten(es, lecks={es[0].pw_sha1: 12345}, jetzt=JETZT)
+    assert es[0].ampel == modell.ROT
+    assert any(b.art == "leck" and "12.345" in b.text for b in es[0].befunde)
+
+
+def test_leck_abfrage_fehlgeschlagen_nur_info():
+    es = modell.aus_bw_liste([item(1)], stark)
+    pruefung.bewerten(es, lecks={es[0].pw_sha1: None}, jetzt=JETZT)
+    assert es[0].ampel == modell.GRUEN
+    assert es[0].befunde[0].art == "leck_unbekannt"
+
+
+def test_schwach():
+    for score, ampel in ((0, modell.ROT), (1, modell.ROT), (2, modell.GELB), (3, modell.GRUEN)):
+        es = modell.aus_bw_liste([item(1)], lambda p, h, s=score: s)
+        pruefung.bewerten(es, jetzt=JETZT)
+        assert es[0].ampel == ampel, score
+
+
+def test_mehrfach():
+    es = modell.aus_bw_liste([item(1, pw="gleich-Xy9!"), item(2, pw="gleich-Xy9!"), item(3)], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert [e.ampel for e in es] == [modell.ROT, modell.ROT, modell.GRUEN]
+    assert "2 Einträgen" in es[0].befunde[0].text
+
+
+def test_alt():
+    es = modell.aus_bw_liste([item(1, geaendert=JETZT - timedelta(days=800)),
+                              item(2, geaendert=JETZT - timedelta(days=100))], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert es[0].ampel == modell.GELB and "2 Jahren" in es[0].befunde[0].text
+    assert es[1].ampel == modell.GRUEN
+
+
+def test_passwort_revision_hat_vorrang():
+    it = item(1, geaendert=JETZT - timedelta(days=900))
+    it["login"]["passwordRevisionDate"] = (JETZT - timedelta(days=3)).isoformat()
+    es = modell.aus_bw_liste([it], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert es[0].ampel == modell.GRUEN
+
+
+def test_http_oeffentlich_gelb_lokal_info():
+    es = modell.aus_bw_liste([item(1, uris=("http://shop.example.com",)),
+                              item(2, uris=("http://192.168.178.1",))], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert es[0].ampel == modell.GELB
+    assert es[1].ampel == modell.GRUEN and es[1].befunde[0].art == "lokal_http"
+
+
+def test_ohne_passwort_grau():
+    es = modell.aus_bw_liste([item(1, pw="")], stark)
+    pruefung.bewerten(es, jetzt=JETZT)
+    assert es[0].ampel == modell.GRAU
+
+
+VERZ = Verzeichnis(
+    zweifa={"paypal.com": ZweiFA(["sms", "totp"], "https://hilfe.example/2fa", ["payments"]),
+            "kleinkram.de": ZweiFA(["totp"], None, ["hobby"]),
+            "nur-sms.de": ZweiFA(["sms"], None, ["banking"])},
+    passkeys={"paypal.com": Passkey(True, False, None)},
+)
+
+
+def test_2fa_wichtig_rot_sonst_gelb():
+    es = modell.aus_bw_liste([item(1, uris=("https://www.paypal.com/signin",)),
+                              item(2, uris=("https://kleinkram.de",)),
+                              item(3, uris=("https://nur-sms.de",))], stark)
+    pruefung.bewerten(es, verz=VERZ, jetzt=JETZT)
+    paypal, klein, sms = es
+    assert paypal.wichtigkeit == 3 and paypal.ampel == modell.ROT
+    b = next(b for b in paypal.befunde if b.art == "2fa")
+    assert "Authenticator-App" in b.text and "SMS" not in b.text and b.link == "https://hilfe.example/2fa"
+    assert any(b.art == "passkey" for b in paypal.befunde)
+    assert klein.wichtigkeit == 1 and klein.ampel == modell.GELB
+    assert sms.wichtigkeit == 3 and sms.ampel == modell.GELB  # nur SMS -> nicht rot
+
+
+def test_2fa_vorhanden_oder_extern():
+    es = modell.aus_bw_liste([item(1, uris=("https://paypal.com",), totp="otpauth://x",
+                                   fido=[{"credentialId": "c"}]),
+                              item(2, uris=("https://paypal.com",))], stark)
+    pruefung.bewerten(es, verz=VERZ, einst=pruefung.Einstellungen(zweifa_extern={"id2"}), jetzt=JETZT)
+    assert all(b.art not in ("2fa", "passkey") for b in es[0].befunde)
+    assert all(b.art != "2fa" for b in es[1].befunde)
+
+
+def test_sortierung_und_zusammenfassung():
+    es = modell.aus_bw_liste([item(1, name="b-normal"), item(2, pw="x", name="a-rot"),
+                              item(3, uris=("https://paypal.com",), name="z-wichtig"),
+                              item(4, uris=("https://kleinkram.de",), name="c-gelb")],
+                             lambda p, h: 0 if p == "x" else 4)
+    pruefung.bewerten(es, verz=VERZ, jetzt=JETZT)
+    namen = [e.name for e in pruefung.sortiert(es)]
+    assert namen == ["z-wichtig", "a-rot", "c-gelb", "b-normal"]
+    z = pruefung.zusammenfassung(es)
+    assert z["gesamt"] == 4 and z["rot"] == 2 and z["ohne_2fa"] == 2
+    assert all(isinstance(v, int) for v in z.values())
+
+
+def test_staerke_notloesung():
+    f = staerke._notloesung
+    assert f("password", []) == 0
+    assert f("abc", []) == 0
+    assert f("Xk7#pQ2!vLm9@zR4", []) >= 3
+
+
+def test_staerke_zxcvbn_falls_da():
+    fn, echt = staerke.bewerter()
+    assert fn("password", []) <= 1
+    if echt:
+        assert fn("correct horse battery staple ist lang", []) >= 3
+
+
+def test_sortierungen_und_gruppen():
+    from datetime import datetime, timedelta, timezone
+    from tresorwart import modell, pruefung
+
+    def e(i, name, uri, tage):
+        d = (datetime.now(timezone.utc) - timedelta(days=tage)).isoformat()
+        return modell.aus_bw_item({"type": 1, "id": str(i), "name": name, "login": {
+            "username": "u", "password": "pw", "uris": [{"uri": uri}] if uri else [],
+            "passwordRevisionDate": d}}, lambda pw, h: 4)
+
+    es = [e(1, "zeta", "https://b.example", 10), e(2, "Alpha", "https://www.a.example", 2000),
+          e(3, "beta", "", 400), e(4, "1Password-Import", "https://login.b.example", 100)]
+    assert [x.name for x in pruefung.sortiert(es, "name")] == ["1Password-Import", "Alpha", "beta", "zeta"]
+    assert [x.id for x in pruefung.sortiert(es, "seite")] == ["2", "4", "1", "3"]       # ohne Adresse zuletzt
+    assert [x.id for x in pruefung.sortiert(es, "alt")] == ["2", "3", "4", "1"]
+    assert [x.id for x in pruefung.sortiert(es, "neu")] == ["1", "4", "3", "2"]
+    assert [pruefung.gruppe(x, "seite") for x in es] == ["B", "A", "Ohne Adresse", "B"]
+    assert [pruefung.gruppe(x, "name") for x in es] == ["Z", "A", "B", "#"]
+    assert pruefung.gruppe(es[0], "alt") == "Letzter Monat" and pruefung.gruppe(es[1], "alt") == "Älter als 3 Jahre"
+    assert len(pruefung.sortiert(es)) == 4                                               # Standard: Dringlichkeit

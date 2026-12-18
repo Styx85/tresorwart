@@ -1,0 +1,1082 @@
+"""Inhaltsseite „Andere Speicher“: Haupttresor, Nebenspeicher wählen und einstellen, einlesen,
+Ergebnis zeigen und in den Haupttresor überführen.
+
+Ergebnisse enthalten keine Klartext-Passwörter (nur Hashes) und werden beim Sperren verworfen.
+Hauptpasswörter von Nebenspeichern werden nur für den einen Lese- bzw. Übernahmevorgang benutzt.
+Zum Übernehmen wird der eine Zugang erst nach der Bestätigung frisch aus der Quelle gelesen,
+gegen den Prüfwert vom Abgleich geprüft und gleich nach dem Schreiben wieder vergessen.
+"""
+
+from __future__ import annotations
+
+from gi.repository import Adw, GLib, Gtk
+
+from tresorwart import abgleich, bereinigen, fremdquellen, modell, pruefung, schreiben
+from tresorwart.i18n import ntr, tr
+from tresorwart.einstellungen import (ART_BITWARDEN, ART_KEEPASS, ARTEN_LOKAL, ARTEN_SCHREIBBAR, UMGANG_LOESCHEN, UMGANG_MARKIEREN, UMGANG_STEHEN,
+                                      UMGANG_TEXT, Allgemein, Profil)
+from tresorwart.modell import GELB, GRAU, GRUEN, ROT
+
+# Seitentitel; fenster.py/Abgleich erkennen die offene Seite an diesem (übersetzten) Titel
+SEITENTITEL = tr("Andere Speicher")
+
+QUELL_ICON = {"firefox": "web-browser-symbolic", "chromium": "web-browser-symbolic",
+              "schluesselbund": "dialog-password-symbolic", "keepass": "folder-documents-symbolic",
+              "bitwarden": "security-high-symbolic"}
+
+
+def umgaenge(art: str) -> list[str]:
+    """Was nach dem Übernehmen mit dem Eintrag im Nebenspeicher passieren darf."""
+    if art == "keepass":
+        return [UMGANG_STEHEN, UMGANG_MARKIEREN, UMGANG_LOESCHEN]
+    return [UMGANG_STEHEN, UMGANG_LOESCHEN]
+KAT_AMPEL = {abgleich.FEHLT: ROT, abgleich.NEUER: GELB, abgleich.ABWEICHEND: GELB,
+             abgleich.GLEICH: GRUEN, abgleich.OHNE_ADRESSE: GRAU}
+KAT_HILFE = {
+    abgleich.FEHLT: tr("Nur anderswo gespeichert – in den Haupttresor übernehmen."),
+    abgleich.NEUER: tr("Anderswo jünger: vermutlich zuletzt dort geändert, Tresor veraltet."),
+    abgleich.ABWEICHEND: tr("Anderswo älter: dort vermutlich veraltet – kann später weg."),
+    abgleich.GLEICH: tr("Steht so im Tresor – der Nebenspeicher braucht es nicht mehr."),
+    abgleich.OHNE_ADRESSE: tr("Programm- oder Netzwerkpasswörter ohne Webseite."),
+}
+
+
+class AbgleichSeite:
+    def __init__(self, fenster):
+        self.f = fenster
+        self.quellen: list[fremdquellen.Quelle] | None = None
+        self.aktiv: dict[str, bool] = {}
+        self.fehler: dict[str, str] = {}
+        self.hauptpw_noetig: set[str] = set()
+        self.ergebnis: abgleich.Ergebnis | None = None
+        self.lecks: dict[str, int | None] | None = None
+        self.laeuft = False
+        self._abbruch: fremdquellen.Abbruch | None = None
+        self._hp_felder: dict[str, Adw.PasswordEntryRow] = {}
+        self.allgemein = Allgemein.laden(fluechtig=fenster.demo)   # Demo schreibt nie Einstellungen
+        self.ignorierte_zeigen = False
+        self.mit_hp: set[str] = set()          # Quellen, die beim Einlesen ein Hauptpasswort brauchten
+        self.ziel: schreiben.Ziel | None = None
+        self.schreibt = False
+        self._aktion_abbruch: fremdquellen.Abbruch | None = None
+        self._gen = 0                           # zählt Sperren/Kontowechsel – ältere Ergebnisse verwerfen
+        self.bereinigt: list[bereinigen.Bereinigt] = []   # für Rückgängig (Sicherungen im RAM)
+        self.mit_veralteten = False
+        fremdquellen.reste_entfernen()
+
+    @property
+    def ist_haupttresor(self) -> bool:
+        return bool(self.allgemein.haupttresor) and self.allgemein.haupttresor == self.f.profil.name
+
+    @property
+    def darf_schreiben(self) -> bool:
+        return self.ist_haupttresor and not self.f.demo and self.f.profil.art in ARTEN_SCHREIBBAR
+
+    def _haupttresor_setzen(self):
+        self.allgemein.haupttresor = self.f.profil.name
+        self.allgemein.speichern()
+        self.zeigen()
+
+    def _quellen_finden(self):
+        alt = dict(self.aktiv)
+        konten = [] if self.f.demo else fremdquellen.konten_quellen(ausser=self.f.profil.name)
+        from tresorwart.lokaler_tresor import ist_selber_speicher
+        # der geöffnete Browser/Schlüsselbund ist selbst der Tresor – nie zugleich Nebenspeicher
+        gefunden = [q for q in fremdquellen.finden() if not ist_selber_speicher(q, self.f.profil)]
+        # KeePass-Konten vor dem Schlüsselbund
+        self.quellen = [q for q in gefunden if q.art != "schluesselbund"] + konten + \
+            [q for q in gefunden if q.art == "schluesselbund"]
+        self.aktiv = {q.schluessel: alt.get(q.schluessel, True) for q in self.quellen}
+
+    def _quell_zeile(self, q: fremdquellen.Quelle) -> Adw.ExpanderRow:
+        r = Adw.ExpanderRow(title=q.name, subtitle=self.fehler.get(q.schluessel, ""), use_markup=False)
+        r.add_prefix(Gtk.Image(icon_name=QUELL_ICON.get(q.art, "folder-symbolic")))
+        an = Gtk.Switch(active=self.aktiv.get(q.schluessel, True), valign=Gtk.Align.CENTER,
+                        tooltip_text=tr("Beim Abgleich einlesen"))
+        an.connect("notify::active", lambda s, _p, k=q.schluessel: self.aktiv.__setitem__(k, s.get_active()))
+        r.add_suffix(an)
+        neben = self.allgemein.neben(q.schluessel)
+        wahl = umgaenge(q.art)
+        if neben.umgang not in wahl:
+            neben.umgang = UMGANG_STEHEN
+        umgang = Adw.ComboRow(title=tr("Nach dem Übernehmen"), model=Gtk.StringList.new([UMGANG_TEXT[u] for u in wahl]),
+                              selected=wahl.index(neben.umgang))
+        r.add_row(umgang)
+        gruppe = None
+        if q.art == "keepass":
+            gruppe = Adw.EntryRow(title=tr("Gruppe zum Markieren"), text=neben.gruppe, show_apply_button=True)
+            gruppe.set_visible(neben.umgang == UMGANG_MARKIEREN)
+            r.add_row(gruppe)
+
+        def umgang_geaendert(row, _p):
+            n = self.allgemein.neben(q.schluessel)
+            n.umgang = wahl[row.get_selected()]
+            self.allgemein.neben_setzen(q.schluessel, n)
+            self._spaeter_zeigen()      # Gruppe/Hinweis passend ein- oder ausblenden
+
+        def gruppe_geaendert(row):
+            n = self.allgemein.neben(q.schluessel)
+            n.gruppe = row.get_text().strip() or n.gruppe
+            row.set_text(n.gruppe)      # leer gelassen: bisherige Gruppe bleibt (und steht wieder da)
+            self.allgemein.neben_setzen(q.schluessel, n)
+
+        umgang.connect("notify::selected", umgang_geaendert)
+        if gruppe is not None:
+            gruppe.connect("apply", gruppe_geaendert)
+        if neben.umgang == UMGANG_LOESCHEN and q.art in ("firefox", "chromium"):
+            r.add_row(Adw.ActionRow(title=tr("Bereinigen nur bei geschlossenem Browser"),
+                                    subtitle=tr("Vorher wird eine Kopie der Browserdatei angelegt."),
+                                    css_classes=["dim-label"]))
+        return r
+
+    def verwerfen(self):
+        """Beim Sperren: alles vergessen und einen laufenden Lesevorgang abbrechen (Schlüsselbund-
+        Abfrage schließen, Firefox-Prozess beenden). „läuft“ bleibt gesetzt, bis der alte Faden
+        wirklich fertig ist – so starten nie zwei Lesevorgänge gleichzeitig."""
+        if self._abbruch is not None:
+            self._abbruch.abbrechen()
+        self._gen += 1
+        if self._aktion_abbruch is not None:
+            self._aktion_abbruch.abbrechen()
+        if self.ziel is not None:
+            self.ziel.leeren()       # „Rückgängig“-Stände (enthalten Passwörter) vergessen
+            self.ziel = None
+        self.mit_hp.clear()
+        for b in self.bereinigt:
+            b.vergessen()
+        self.bereinigt.clear()
+        self.quellen = None          # beim nächsten Zeigen neu suchen (anderes Konto → andere Nebenspeicher)
+        self.ergebnis = None
+        self.lecks = None
+        self.fehler.clear()
+        self.hauptpw_noetig.clear()
+        for feld in self._hp_felder.values():
+            feld.set_text("")
+        self._hp_felder.clear()
+
+    # ------------------------------------------------------------------ Aufbau
+    def zeigen(self):
+        f = self.f
+        f.inhalt_titel.set_title(SEITENTITEL)
+        f.inhalt.set_title(SEITENTITEL)
+        if f.liste.get_selected_row() is not None:
+            f.ausgewaehlt = None
+            f.liste.unselect_all()
+        if self.quellen is None:
+            self._quellen_finden()
+        seite = Adw.PreferencesPage()
+
+        # Übersetzer: Gruppenüberschrift – der Tresor, in den alles zusammengeführt wird
+        h = Adw.PreferencesGroup(title=tr("Haupttresor"))
+        if self.ist_haupttresor:
+            r = Adw.ActionRow(title=tr("{konto} ist der Haupttresor").format(konto=self.f.profil.titel), use_markup=False,
+                              subtitle=tr("Fundstellen aus den Nebenspeichern lassen sich hierher überführen. "
+                                          "Vor jedem Schreiben kommt eine Vorschau; Rückgängig geht bis zum Sperren."))
+            r.add_prefix(_punkt(GRUEN))
+            h.add(r)
+        else:
+            andere = self.allgemein.haupttresor
+            if andere and not Profil.pfad(andere).exists():
+                andere = ""
+            r = Adw.ActionRow(title=tr("Dieses Konto ist nicht der Haupttresor"), use_markup=False,
+                              subtitle=tr("Haupttresor ist zurzeit „{konto}“.").format(konto=Profil.laden(andere).titel) if andere
+                              else tr("Noch kein Haupttresor festgelegt – nur Abgleich, kein Überführen."))
+            r.add_prefix(_punkt(GRAU))
+            if self.f.profil.art in ARTEN_SCHREIBBAR and not self.f.demo:
+                k = Gtk.Button(label=tr("Als Haupttresor festlegen"), valign=Gtk.Align.CENTER)
+                k.connect("clicked", lambda *_: self._haupttresor_setzen())
+                r.add_suffix(k)
+            h.add(r)
+        h.set_description(tr("Haupttresor kann jedes Konto sein: Bitwarden/Vaultwarden, eine KeePass-Datei, ein "
+                             "Firefox- oder Chrome/Chromium-Profil oder der GNOME-Schlüsselbund (unter „Konto "
+                             "hinzufügen“ einrichten). Browser speichern nur Adresse, Benutzer und Passwort."))
+        seite.add(h)
+
+        g = Adw.PreferencesGroup(
+            title=tr("Nebenspeicher"),
+            description=tr("Werden nur gelesen und mit dem Tresor verglichen; Passwörter werden dabei "
+                           "sofort zu Prüfwerten. Was nach dem Übernehmen mit einem Eintrag passiert, "
+                           "lässt sich je Speicher einstellen."))
+        knopf_neu = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Speicher neu suchen"),
+                               css_classes=["flat"], valign=Gtk.Align.CENTER)
+        knopf_neu.connect("clicked", lambda *_: (self._quellen_finden(), self.zeigen()))
+        g.set_header_suffix(knopf_neu)
+        self._hp_felder.clear()
+        for q in self.quellen:
+            g.add(self._quell_zeile(q))
+            if q.schluessel in self.hauptpw_noetig:
+                hp = Adw.PasswordEntryRow(title=tr("Hauptpasswort für {quelle}").format(quelle=q.name))
+                hp.connect("entry-activated", lambda *_: self.einlesen())
+                self._hp_felder[q.schluessel] = hp
+                g.add(hp)
+        if self.schreibt:
+            g.add(Adw.ActionRow(title=tr("Schreibe in den Haupttresor …")))
+        knopf = Adw.ButtonRow(title=tr("Einlesen und abgleichen"), start_icon_name="emblem-synchronizing-symbolic")
+        knopf.add_css_class("suggested-action")
+        knopf.set_sensitive(not self.laeuft and bool(self.f.eintraege))
+        knopf.connect("activated", lambda *_: self.einlesen())
+        g.add(knopf)
+        if self.laeuft:
+            g.add(Adw.ActionRow(title=tr("Lese …"), subtitle=tr("Der Schlüsselbund fragt eventuell nach dem Passwort.")))
+        seite.add(g)
+
+        if self.ergebnis is not None:
+            self._ergebnis_zeigen(seite)
+        self.f.inhalt_scroll.set_child(seite)
+        self.f.split.set_show_content(True)
+
+    def _zeile(self, fund: abgleich.Fund) -> Adw.ActionRow:
+        teile = [fund.benutzer or tr("(ohne Benutzer)"), ", ".join(fund.quellen)]
+        if fund.geaendert:
+            teile.append(tr("geändert {datum:%d.%m.%Y}").format(datum=fund.geaendert))
+        r = Adw.ActionRow(title=fund.anzeige, subtitle=" · ".join(teile), use_markup=False, subtitle_lines=2)
+        r.add_prefix(_punkt(KAT_AMPEL[fund.kategorie]))
+        hinweise = []
+        anzahl = (self.lecks or {}).get(fund.pw_sha1) if fund.pw_sha1 else None
+        if anzahl:
+            hinweise.append((tr("im Datenleck"), "error"))
+        if fund.staerke is not None and fund.staerke <= 1:
+            hinweise.append((pruefung.STAERKE_TEXT[fund.staerke], "warning"))
+        for text, klasse in hinweise:
+            r.add_suffix(Gtk.Label(label=text, css_classes=["caption", klasse], valign=Gtk.Align.CENTER))
+        if fund.tresor_ids:
+            k = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("Im Tresor zeigen"),
+                           valign=Gtk.Align.CENTER, css_classes=["flat"])
+            k.connect("clicked", lambda *_: self.f.eintrag_zeigen(fund.tresor_ids[0]))
+            r.add_suffix(k)
+        if self.darf_schreiben and fund.fundstellen:
+            if fund.kategorie == abgleich.FEHLT:
+                # Übersetzer: Knopf, übernimmt den Zugang in den Haupttresor
+                k = Gtk.Button(label=tr("Übernehmen"), valign=Gtk.Align.CENTER,
+                               tooltip_text=tr("Als neuen Eintrag in den Haupttresor übernehmen"))
+                k.connect("clicked", lambda *_: self.uebernehmen_fragen([fund]))
+                k.set_sensitive(not self.schreibt)
+                r.add_suffix(k)
+            elif fund.kategorie in (abgleich.NEUER, abgleich.ABWEICHEND):
+                k = Gtk.Button(label=tr("Passwort übernehmen"), valign=Gtk.Align.CENTER)
+                if len(fund.tresor_ids) == 1:
+                    k.set_tooltip_text(tr("Passwort im Haupttresor durch dieses ersetzen (das alte kommt in den Verlauf)"))
+                    k.connect("clicked", lambda *_: self.ersetzen_fragen(fund))
+                    k.set_sensitive(not self.schreibt)
+                else:
+                    k.set_tooltip_text(tr("Mehrere passende Einträge – erst die Dubletten zusammenführen"))
+                    k.set_sensitive(False)
+                r.add_suffix(k)
+        if fund.kategorie in (abgleich.FEHLT, abgleich.NEUER, abgleich.ABWEICHEND):
+            ign = self._ign(fund) in self.allgemein.ignoriert
+            k = Gtk.Button(icon_name="view-reveal-symbolic" if ign else "view-conceal-symbolic",
+                           tooltip_text=tr("Wieder anzeigen") if ign else tr("Ignorieren (ausblenden)"),
+                           valign=Gtk.Align.CENTER, css_classes=["flat"])
+            k.connect("clicked", lambda *_: self._ignorieren(fund, not ign))
+            r.add_suffix(k)
+        return r
+
+    def _ign(self, fund: abgleich.Fund) -> str:
+        return self.allgemein.ignorier_schluessel(fund.ignorier_text)
+
+    def _spaeter_zeigen(self):
+        """Seite erst nach dem laufenden Signal neu aufbauen (der auslösende Knopf wird ersetzt)."""
+        GLib.idle_add(lambda: (self.zeigen() if self.f.inhalt_titel.get_title() == SEITENTITEL else None,
+                               False)[1])
+
+    def _ignorieren(self, fund: abgleich.Fund, an: bool):
+        k = self._ign(fund)
+        ids = list(self.allgemein.ignoriert)
+        if an and k not in ids:
+            ids.append(k)
+        elif not an and k in ids:
+            ids.remove(k)
+        self.allgemein.ignoriert = ids
+        self.allgemein.speichern()
+        self._spaeter_zeigen()
+
+    def _sichtbar(self, kat: str) -> list[abgleich.Fund]:
+        funde = self.ergebnis.von(kat)
+        if self.ignorierte_zeigen or kat in (abgleich.GLEICH, abgleich.OHNE_ADRESSE):
+            return funde
+        ign = set(self.allgemein.ignoriert)
+        return [f for f in funde if self._ign(f) not in ign]
+
+    def _anzahl_ignoriert(self) -> int:
+        ign = set(self.allgemein.ignoriert)
+        return sum(1 for f in self.ergebnis.funde
+                   if f.kategorie in (abgleich.FEHLT, abgleich.NEUER, abgleich.ABWEICHEND)
+                   and self._ign(f) in ign)
+
+    def _ergebnis_zeigen(self, seite: Adw.PreferencesPage):
+        erg = self.ergebnis
+        # Übersetzer: Überschrift, Ergebnis des Abgleichs
+        zahlen = Adw.PreferencesGroup(title=tr("Ergebnis"))
+        for kat, titel in abgleich.KATEGORIEN:
+            n = len(self._sichtbar(kat))
+            if kat == abgleich.OHNE_ADRESSE and not n:
+                continue
+            r = Adw.ActionRow(title=titel, subtitle=KAT_HILFE[kat])
+            r.add_prefix(_punkt(KAT_AMPEL[kat]))
+            r.add_suffix(Gtk.Label(label=str(n), css_classes=["title-3"] if n else ["dim-label"]))
+            zahlen.add(r)
+        r = Adw.ActionRow(title=tr("Dubletten im Tresor"), subtitle=tr("gleiche Seite, gleicher Benutzer, mehrere Einträge"))
+        r.add_prefix(_punkt(GELB if erg.dubletten else GRUEN))
+        r.add_suffix(Gtk.Label(label=str(len(erg.dubletten)),
+                               css_classes=["title-3"] if erg.dubletten else ["dim-label"]))
+        zahlen.add(r)
+        n_ign = self._anzahl_ignoriert()
+        if n_ign:
+            r = Adw.SwitchRow(title=ntr("{n} ignorierten Fall anzeigen", "{n} ignorierte Fälle anzeigen", n_ign).format(n=n_ign), active=self.ignorierte_zeigen)
+            r.connect("notify::active", lambda s, _p: (setattr(self, "ignorierte_zeigen", s.get_active()),
+                                                        self._spaeter_zeigen()))
+            zahlen.add(r)
+        if self.lecks is None:
+            zahlen.set_description(tr("Prüfe Datenlecks …"))
+        seite.add(zahlen)
+
+        for kat, titel in abgleich.KATEGORIEN:
+            funde = self._sichtbar(kat)
+            if not funde:
+                continue
+            g = Adw.PreferencesGroup(title=f"{titel} ({len(funde)})")
+            if kat == abgleich.FEHLT and self.darf_schreiben and len(funde) > 1:
+                alle = [f for f in funde if f.fundstellen and self._ign(f) not in self.allgemein.ignoriert]
+                k = Gtk.Button(label=tr("Alle übernehmen ({anzahl})").format(anzahl=len(alle)), css_classes=["flat"],
+                               valign=Gtk.Align.CENTER, sensitive=bool(alle) and not self.schreibt)
+                k.connect("clicked", lambda *_, a=alle: self.uebernehmen_fragen(a))
+                g.set_header_suffix(k)
+            if kat in (abgleich.GLEICH, abgleich.OHNE_ADRESSE):
+                # Übersetzer: aufklappbare Zeile, zeigt die einzelnen Fundstellen
+                exp = Adw.ExpanderRow(title=tr("Anzeigen"), subtitle=KAT_HILFE[kat])
+                for fund in funde:
+                    exp.add_row(self._zeile(fund))
+                g.add(exp)
+            else:
+                for fund in funde:
+                    g.add(self._zeile(fund))
+            seite.add(g)
+
+        if erg.dubletten:
+            g = Adw.PreferencesGroup(title=tr("Dubletten im Tresor ({anzahl})").format(anzahl=len(erg.dubletten)))
+            for d in erg.dubletten:
+                benutzer = d.benutzer or tr("(ohne Benutzer)")
+                n_e = len(d.tresor_ids)
+                eintraege = ntr("{n} Eintrag", "{n} Einträge", n_e).format(n=n_e)
+                r = Adw.ActionRow(title=d.domain, use_markup=False,
+                                  subtitle=f"{benutzer} · {eintraege} · "
+                                           + (tr("gleiches Passwort") if d.gleiches_passwort
+                                              else tr("verschiedene Passwörter")))
+                r.add_prefix(_punkt(GELB))
+                if self.darf_schreiben and self.f.profil.art in (ART_BITWARDEN, ART_KEEPASS):
+                    # Übersetzer: Knopf, führt Dubletten zu einem Eintrag zusammen
+                    m = Gtk.Button(label=tr("Zusammenführen"), valign=Gtk.Align.CENTER, sensitive=not self.schreibt,
+                                   tooltip_text=tr("Zu einem Eintrag zusammenführen, die übrigen in den Papierkorb"))
+                    m.connect("clicked", lambda *_, d=d: self.zusammenfuehren_fragen(d))
+                    r.add_suffix(m)
+                k = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("Im Tresor zeigen"),
+                               valign=Gtk.Align.CENTER, css_classes=["flat"])
+                k.connect("clicked", lambda *_, i=d.tresor_ids[0]: self.f.eintrag_zeigen(i))
+                r.add_suffix(k)
+                g.add(r)
+            seite.add(g)
+        if self.darf_schreiben:
+            self._bereinigen_gruppe(seite)
+        if erg.ohne_passwort:
+            seite.add(Adw.PreferencesGroup(description=ntr(
+                "{n} Fundstelle ohne Passwort übergangen.", "{n} Fundstellen ohne Passwort übergangen.",
+                erg.ohne_passwort).format(n=erg.ohne_passwort)))
+
+    # ------------------------------------------------------------------ Lesen
+    def einlesen(self):
+        if self.laeuft or not self.f.eintraege:
+            return
+        gewaehlt = [q for q in self.quellen or [] if self.aktiv.get(q.schluessel)]
+        if not gewaehlt:
+            self.f._toast(tr("Keine Quelle gewählt"))
+            return
+        hauptpw = {k: feld.get_text() for k, feld in self._hp_felder.items()}
+        self.mit_hp |= {k for k, v in hauptpw.items() if v}
+        self.mit_hp |= {q.schluessel for q in gewaehlt if q.art in ("keepass", "bitwarden")
+                        and not q.extra.get("schluesseldatei")}
+        for feld in self._hp_felder.values():
+            feld.set_text("")
+        lauf = self.f.lauf
+        tresor = list(self.f.eintraege)
+        staerke_fn = self.f.staerke_fn
+        abbruch = self._abbruch = fremdquellen.Abbruch()
+        self.laeuft = True
+        self.zeigen()
+
+        def arbeit():
+            fremd, fehler, hp_noetig = [], {}, set()
+            for q in gewaehlt:
+                if abbruch.abgebrochen:
+                    break
+                try:
+                    fremd += q.lesen(staerke_fn, hauptpw.pop(q.schluessel, None), abbruch)
+                except fremdquellen.HauptpasswortNoetig as e:
+                    hp_noetig.add(q.schluessel)
+                    fehler[q.schluessel] = str(e)
+                except fremdquellen.QuelleFehler as e:
+                    fehler[q.schluessel] = str(e)
+                except Exception as e:  # noqa: BLE001 – Meldung statt Absturz
+                    fehler[q.schluessel] = tr("nicht lesbar ({fehler})").format(fehler=type(e).__name__)
+            hauptpw.clear()
+            if abbruch.abgebrochen:
+                tresor.clear()
+                return None
+            zaehl = {}
+            for fe in fremd:
+                zaehl[fe.quelle] = zaehl.get(fe.quelle, 0) + 1
+            return abgleich.abgleichen(tresor, fremd), fehler, hp_noetig, zaehl
+
+        def ende():
+            if self._abbruch is abbruch:
+                self._abbruch = None
+                self.laeuft = False
+            tresor.clear()
+
+        def sichtbar() -> bool:
+            return self.f.inhalt_titel.get_title() == SEITENTITEL and self.f.bw.entsperrt
+
+        def fertig(erg):
+            ende()
+            if lauf != self.f.lauf or erg is None:
+                if sichtbar():
+                    self.zeigen()
+                return
+            self.ergebnis, self.fehler, self.hauptpw_noetig, zaehl = erg
+            for q in gewaehlt:
+                if q.schluessel not in self.fehler:
+                    hinweis = q.extra.get("hinweis")
+                    n = zaehl.get(q.name, 0)
+                    self.fehler[q.schluessel] = (
+                        ntr("{n} Zugang gelesen, {hinweis}", "{n} Zugänge gelesen, {hinweis}", n).format(
+                            n=n, hinweis=hinweis) if hinweis
+                        else ntr("{n} Zugang gelesen", "{n} Zugänge gelesen", n).format(n=n))
+            self.lecks = None
+            if sichtbar():
+                self.zeigen()
+            hashes = [fu.pw_sha1 for fu in self.ergebnis.funde if fu.pw_sha1]
+            from tresorwart.fenster import im_hintergrund
+            im_hintergrund(lambda: self.f.hibp.pruefe(hashes), lecks_da, lambda _e: None)
+
+        def lecks_da(lecks):
+            if lauf != self.f.lauf or self.ergebnis is None:
+                return
+            self.lecks = lecks
+            if sichtbar():
+                self.zeigen()
+
+        def fehlgeschlagen(e):
+            ende()
+            if lauf != self.f.lauf:
+                return
+            self.f._toast(tr("Abgleich fehlgeschlagen ({fehler})").format(fehler=type(e).__name__))
+            if sichtbar():
+                self.zeigen()
+
+        from tresorwart.fenster import im_hintergrund
+        im_hintergrund(arbeit, fertig, fehlgeschlagen)
+
+
+    # ------------------------------------------------------------------ Schreiben
+    def _quelle(self, schluessel: str) -> fremdquellen.Quelle | None:
+        return next((q for q in self.quellen or [] if q.schluessel == schluessel), None)
+
+    def _fundstelle(self, fund: abgleich.Fund):
+        for k, ref in fund.fundstellen:
+            q = self._quelle(k)
+            if q is not None:
+                return q, ref
+        return None, None
+
+    def _ziel(self) -> schreiben.Ziel:
+        """Nur im Hauptfaden aufrufen (nach dem Sperren nie ein neues Ziel im Hintergrund)."""
+        if self.ziel is None:
+            self.ziel = schreiben.ziel_fuer(self.f.bw)
+        return self.ziel
+
+    def _gueltig(self, gen: int) -> bool:
+        return gen == self._gen and self.f.bw.entsperrt
+
+    def _bestaetigen(self, titel: str, text: str, pw_quellen: list[fremdquellen.Quelle], los, knopf: str,
+                     fehlertext: str = ""):
+        """Vorschau + Bestätigung; fragt bei Bedarf die Hauptpasswörter der Nebenspeicher ab."""
+        d = Adw.AlertDialog(heading=titel, body=(fehlertext + "\n\n" if fehlertext else "") + text)
+        d.add_response("abbrechen", tr("Abbrechen"))
+        d.add_response("los", knopf)
+        d.set_response_appearance("los", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("los")
+        d.set_close_response("abbrechen")
+        felder = {}
+        if pw_quellen:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            box.append(Gtk.Label(label=tr("Hauptpasswort für:"), xalign=0, css_classes=["caption-heading"]))
+            liste = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+            box.append(liste)
+            for q in pw_quellen:
+                e = Adw.PasswordEntryRow(title=q.name)
+                e.connect("entry-activated", lambda *_: (d.emit("response", "los"), d.force_close()))
+                felder[q.schluessel] = e
+                liste.append(e)
+            d.set_extra_child(box)
+        gen = self._gen
+        erledigt = []
+
+        def antwort(_d, r):
+            if erledigt:                     # Enter + Schließen: nur einmal
+                return
+            erledigt.append(r)
+            pws = {k: e.get_text() for k, e in felder.items()}
+            for e in felder.values():
+                e.set_text("")
+            if r == "los" and self._gueltig(gen):
+                if self.schreibt:
+                    self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal"))
+                else:
+                    los(pws)
+            pws.clear()
+        d.connect("response", antwort)
+        d.present(self.f)
+
+    def _pw_quellen(self, quellen) -> list[fremdquellen.Quelle]:
+        out = {}
+        for q in quellen:
+            if q is not None and q.schluessel in self.mit_hp:
+                out.setdefault(q.schluessel, q)
+        return list(out.values())
+
+    @staticmethod
+    def _liste(namen: list[str], n: int = 8) -> str:
+        zeilen = [f"• {x}" for x in namen[:n]]
+        if len(namen) > n:
+            rest = len(namen) - n
+            zeilen.append(ntr("• … und {n} weiterer", "• … und {n} weitere", rest).format(n=rest))
+        return "\n".join(zeilen)
+
+    def _neu_einlesen(self, gen: int):
+        if self._gueltig(gen):
+            self.f._einlesen(synchronisieren=False)
+            self._spaeter_zeigen()
+
+    def _ausfuehren(self, ziel: schreiben.Ziel, arbeit, erledigt, wiederholen, rueck=None):
+        """arbeit(abbruch) im bw-Faden; erledigt(ergebnis) danach im Hauptfaden. Alles, was den
+        Tresor verändert hat, steht im Journal des Ziels – auch nach einem Fehler gibt es dafür
+        Rückgängig. Bei fehlendem/falschem Hauptpasswort ruft es wiederholen(fehlertext) auf."""
+        gen = self._gen
+        marke = ziel.zaehler
+        abbruch = self._aktion_abbruch = fremdquellen.Abbruch()
+        self.schreibt = True
+        self._spaeter_zeigen()
+
+        def ende():
+            if self._aktion_abbruch is abbruch:
+                self._aktion_abbruch = None
+                self.schreibt = False
+
+        def fertig(erg):
+            ende()
+            if not self._gueltig(gen):
+                return
+            erledigt(erg)
+            self._rueck_toast(ziel, ziel.seit(marke), rueck, gesamt=ziel.zaehler - marke)
+            self._neu_einlesen(gen)
+
+        def fehler(e):
+            ende()
+            if not self._gueltig(gen):
+                return
+            teil = getattr(e, "teilweise", None)
+            if teil:
+                erledigt(teil)
+            neu = ziel.seit(marke)
+            if neu:
+                n = ziel.zaehler - marke
+                self._rueck_toast(ziel, neu, rueck,
+                                  ntr("{n} geändert, dann abgebrochen", "{n} geändert, dann abgebrochen", n).format(n=n),
+                                  gesamt=n)
+                self._neu_einlesen(gen)
+            if isinstance(e, fremdquellen.HauptpasswortNoetig):
+                if getattr(e, "quelle", None):
+                    self.mit_hp.add(e.quelle)
+                wiederholen(str(e))
+            else:
+                self.f._toast(str(e) if isinstance(e, (fremdquellen.QuelleFehler, schreiben.BwFehler))
+                              else tr("Schreiben fehlgeschlagen ({fehler})").format(fehler=type(e).__name__))
+            self._spaeter_zeigen()
+
+        self.f._bw(lambda: arbeit(abbruch), fertig, fehler)
+
+    def _rueck_toast(self, ziel, aktionen: list, rueck, text: str = "", gesamt: int | None = None):
+        if not aktionen:
+            return
+        n = len(aktionen)
+        m = gesamt or n
+        text = text or (aktionen[0].text if n == 1 else ntr("{n} Änderung", "{n} Änderungen", m).format(n=m))
+        if gesamt is not None and gesamt > n:
+            # das Journal hält nur die letzten Schritte (alte Passwörter nicht unbegrenzt im Speicher)
+            text = ntr("{text} – rückgängig nur die letzte ({n})", "{text} – rückgängig nur die letzten {n}",
+                       n).format(text=text, n=n)
+            rueck = None                   # Anzeige danach per Neu-Einlesen, nicht per Teil-Rückgabe
+        toast = Adw.Toast(title=text, button_label=tr("Rückgängig"), timeout=10)
+        toast.connect("button-clicked", lambda *_: self._rueckgaengig(ziel, list(aktionen), rueck))
+        self.f.toasts.add_toast(toast)
+
+    def _rueckgaengig(self, ziel, aktionen: list, rueck=None):
+        if ziel is not self.ziel or self.schreibt:
+            self.f._toast(tr("Rückgängig gerade nicht möglich") if self.schreibt
+                          else tr("Nichts mehr rückgängig zu machen (gesperrt)"))
+            return
+        gen = self._gen
+        abbruch = self._aktion_abbruch = fremdquellen.Abbruch()
+        self.schreibt = True
+        self._spaeter_zeigen()
+
+        def ende():
+            if self._aktion_abbruch is abbruch:
+                self._aktion_abbruch = None
+                self.schreibt = False
+
+        def fertig(text):
+            ende()
+            if not self._gueltig(gen):
+                return
+            if rueck:
+                rueck()
+            self.f._toast(text)
+            self._neu_einlesen(gen)
+
+        def fehler(e):
+            ende()
+            if not self._gueltig(gen):
+                return
+            grund = str(e) if isinstance(e, schreiben.BwFehler) else type(e).__name__
+            offen = ziel.seit(0)
+            rest = [a for a in aktionen if any(a is x for x in offen)]
+            if rest and len(rest) < len(aktionen):
+                self._rueck_toast(ziel, rest, rueck, tr("Teilweise rückgängig ({grund}) – Rest erneut versuchen?").format(grund=grund))
+            else:
+                self.f._toast(tr("Rückgängig fehlgeschlagen: {grund}").format(grund=grund))
+            self._neu_einlesen(gen)
+
+        self.f._bw(lambda: ziel.rueckgaengig(aktionen), fertig, fehler)
+
+    # --- übernehmen (fehlt im Haupttresor)
+    @staticmethod
+    def _zugang(f: abgleich.Fund) -> tuple[str, str]:
+        return f.anzeige.casefold(), (f.benutzer or "").strip().casefold()
+
+    def _geschwister(self, f: abgleich.Fund) -> list[abgleich.Fund]:
+        """Andere Fundstellen derselben Seite + desselben Benutzers (anderes Passwort)."""
+        if self.ergebnis is None:
+            return []
+        return [x for x in self.ergebnis.funde if x is not f and x.kategorie == abgleich.FEHLT
+                and self._zugang(x) == self._zugang(f)]
+
+    def _sync_warnung(self) -> str:
+        """Browser als Haupttresor: deren Synchronisierung sieht Änderungen an den Dateien evtl. nicht."""
+        bw = self.f.bw
+        q = getattr(bw, "quelle", None)
+        h = bereinigen.sync_hinweis(q) if q is not None else None
+        if not h:
+            return ""
+        return "\n\n⚠ " + tr("Die Browser-Synchronisierung ist an: direkt in die Datei geschriebene Änderungen "
+                              "übernimmt sie eventuell nicht und kann sie mit dem Stand vom Server überschreiben.")
+
+    def uebernehmen_fragen(self, funde: list[abgleich.Fund], fehlertext: str = ""):
+        # je Seite + Benutzer nur einmal übernehmen – das jüngste Passwort
+        beste: dict = {}
+        alle = list(funde)
+        for f in funde:
+            alle += [x for x in self._geschwister(f) if x not in alle]
+        for f in alle:
+            if f.kategorie != abgleich.FEHLT:
+                continue
+            alt = beste.get(self._zugang(f))
+            if alt is None or (f.geaendert and (alt.geaendert is None or f.geaendert > alt.geaendert)):
+                beste[self._zugang(f)] = f
+        stellen = [(f, *self._fundstelle(f)) for f in beste.values()]
+        stellen = [(f, q, ref) for f, q, ref in stellen if q is not None]
+        ohne_web = 0
+        if self.f.profil.art in ("firefox", "chromium"):      # Browser speichern nur Webadressen
+            from tresorwart.lokaler_tresor import _origin
+            vorher = len(stellen)
+            stellen = [(f, q, ref) for f, q, ref in stellen if _origin([f.uri] if f.uri else [])]
+            ohne_web = vorher - len(stellen)
+            if not stellen and ohne_web:
+                self.f._toast(tr("Der Browser speichert nur Webadressen (http/https) – nichts zu übernehmen"))
+                return
+        if not stellen:
+            self.f._toast(tr("Quelle nicht mehr verfügbar – bitte neu einlesen"))
+            return
+        n = len(stellen)
+        text = (ntr("{n} Zugang wird als neuer Eintrag in „{konto}“ angelegt:",
+                    "{n} Zugänge werden als neue Einträge in „{konto}“ angelegt:", n).format(n=n, konto=self.f.profil.titel)
+                if n > 1 else tr("Neuer Eintrag in „{konto}“:").format(konto=self.f.profil.titel)) + "\n"
+        text += self._liste([tr("{name} · {benutzer} · aus {quelle}").format(
+                                 name=f.name or f.anzeige, benutzer=f.benutzer or tr("(ohne Benutzer)"), quelle=q.name)
+                             for f, q, _ in stellen])
+        doppelt = sum(len(self._geschwister(f)) for f, _, _ in stellen)
+        if doppelt:
+            text += "\n\n" + ntr(
+                "{n} weitere Fundstelle mit gleicher Seite und gleichem Benutzer, aber anderem Passwort: "
+                "übernommen wird jeweils das jüngste.",
+                "{n} weitere Fundstelle(n) mit gleicher Seite und gleichem Benutzer, aber anderem Passwort: "
+                "übernommen wird jeweils das jüngste.", doppelt).format(n=doppelt)
+        text += "\n\n" + tr("Das Passwort wird dazu einmal frisch aus der Quelle gelesen. "
+                             "Die Quelle selbst bleibt unverändert.")
+        if len(stellen) > schreiben.JOURNAL_LAENGE:
+            j = schreiben.JOURNAL_LAENGE
+            text += " " + ntr("Rückgängig machen lassen sich danach nur die letzte Übernahme.",
+                              "Rückgängig machen lassen sich danach nur die letzten {n} Übernahmen.", j).format(n=j)
+        if self.f.profil.art in ARTEN_LOKAL:
+            text += " " + (tr("Übernommen werden nur Adresse, Benutzer und Passwort – Notizen, TOTP und Zusatzfelder "
+                              "nicht. Der Browser muss dafür geschlossen sein.") if self.f.profil.art != "schluesselbund"
+                           else tr("Übernommen werden nur Adresse, Benutzer und Passwort "
+                                   "(als Web-Formular-Passwort)."))
+            if ohne_web:
+                text += " " + ntr("{n} Zugang ohne Webadresse wird übersprungen.",
+                                  "{n} Zugänge ohne Webadresse werden übersprungen.", ohne_web).format(n=ohne_web)
+            text += self._sync_warnung()
+        ziel = self._ziel()
+
+        def los(pws):
+            pws = dict(pws)
+
+            def arbeit(abbruch):
+                fertig = []
+                try:
+                    for f, q, ref in stellen:
+                        abbruch.pruefen()
+                        k = q.klartext(ref, pws.get(q.schluessel), abbruch, pw_sha1=f.pw_sha1)
+                        try:
+                            abbruch.pruefen()
+                            u = schreiben.Uebernahme(k.name or f.name or f.anzeige, k.benutzer, k.passwort,
+                                                     k.uris or ([f.uri] if f.uri else []), k.totp, k.notizen)
+                        finally:
+                            k.leeren()
+                        try:
+                            fertig.append((f, ziel.uebernehmen(u)))
+                        except schreiben.BwFehler as e:
+                            if not isinstance(e, schreiben.SchonVorhanden) or len(stellen) == 1:
+                                raise
+                            # im Browser schon vorhanden: überspringen, den Rest weiter übernehmen
+                except Exception as e:
+                    e.teilweise = fertig
+                    raise
+                finally:
+                    pws.clear()
+                return fertig
+
+            alt = {}
+
+            def erledigt(paare):
+                for f, a in paare:
+                    for x in [f, *self._geschwister(f)]:
+                        alt.setdefault(id(x), (x, x.kategorie, list(x.tresor_ids)))
+                    for x in self._geschwister(f):
+                        # gegen den neuen Eintrag: jüngere Fundstelle = neuer, sonst abweichend
+                        x.kategorie = abgleich.NEUER if (x.geaendert and f.geaendert and x.geaendert > f.geaendert) \
+                            else abgleich.ABWEICHEND
+                        x.tresor_ids = [a.neu_id] if a.neu_id else []
+                    f.kategorie, f.tresor_ids = abgleich.GLEICH, [a.neu_id] if a.neu_id else []
+
+            def rueck():
+                for x, kat, ids in alt.values():
+                    x.kategorie, x.tresor_ids = kat, ids
+
+            self._ausfuehren(ziel, arbeit, erledigt,
+                             lambda t: self.uebernehmen_fragen([f for f in funde if f.kategorie == abgleich.FEHLT], t),
+                             rueck)
+        # Übersetzer: Knopf im Bestätigungsdialog, übernimmt die Zugänge in den Haupttresor
+        self._bestaetigen(tr("In den Haupttresor übernehmen?"), text, self._pw_quellen(q for _, q, _ in stellen), los,
+                          tr("Übernehmen"), fehlertext)
+
+    # --- Passwort ersetzen (anderswo neuer/abweichend)
+    def ersetzen_fragen(self, fund: abgleich.Fund, fehlertext: str = ""):
+        q, ref = self._fundstelle(fund)
+        ziel_e = next((e for e in self.f.eintraege if fund.tresor_ids and e.id == fund.tresor_ids[0]), None)
+        if q is None or ziel_e is None:
+            self.f._toast(tr("Quelle oder Eintrag nicht mehr da – bitte neu einlesen"))
+            return
+        if ziel_e.geteilt:
+            self.f._toast(tr("Geteilter Eintrag einer Organisation – bitte in Bitwarden selbst ändern"))
+            return
+        if fund.kategorie == abgleich.ABWEICHEND and self.f.profil.art in ARTEN_LOKAL:
+            # ohne Passwortverlauf wäre das neuere Passwort im Haupttresor nach dem Sperren weg
+            self.f._toast(tr("Die Fundstelle ist älter als der Haupttresor – ohne Passwortverlauf wird nicht ersetzt"))
+            return
+        werte = dict(eintrag=ziel_e.name, benutzer=ziel_e.benutzer or tr("ohne Benutzer"), quelle=q.name,
+                     datum=fund.geaendert)
+        text = (tr("Das Passwort von „{eintrag}“ ({benutzer}) im Haupttresor wird durch das aus {quelle} "
+                   "(dort geändert {datum:%d.%m.%Y}) ersetzt.").format(**werte) if fund.geaendert
+                else tr("Das Passwort von „{eintrag}“ ({benutzer}) im Haupttresor wird durch das aus {quelle} "
+                        "ersetzt.").format(**werte))
+        if self.f.profil.art in ARTEN_LOKAL:
+            text += " " + tr("Achtung: {konto} führt keinen Passwortverlauf – das bisherige Passwort gibt es danach "
+                             "nur bis zum Sperren (Rückgängig).").format(konto=self.f.profil.titel)
+        else:
+            text += " " + tr("Das bisherige bleibt im Passwortverlauf (auch nach Rückgängig steht das übernommene "
+                             "dort); Adressen aus der Quelle, die im Eintrag fehlen, werden ergänzt.")
+        if self.f.profil.art in ARTEN_LOKAL:
+            text += self._sync_warnung()
+        if fund.kategorie == abgleich.ABWEICHEND:
+            text += "\n\n" + tr("Achtung: Die Fundstelle ist älter als der Tresor – sie ist vermutlich veraltet.")
+        ziel = self._ziel()
+
+        def los(pws):
+            pws = dict(pws)
+
+            def arbeit(abbruch):
+                try:
+                    k = q.klartext(ref, pws.get(q.schluessel), abbruch, pw_sha1=fund.pw_sha1)
+                finally:
+                    pws.clear()
+                try:
+                    abbruch.pruefen()
+                    a = ziel.passwort_ersetzen(ziel_e.id, k.passwort, k.uris, erwartet_sha1=ziel_e.pw_sha1)
+                finally:
+                    k.leeren()
+                return [a]
+            vorher = (fund.kategorie, list(fund.tresor_ids))
+
+            def erledigt(_a):
+                fund.kategorie = abgleich.GLEICH
+
+            def rueck():
+                fund.kategorie, fund.tresor_ids = vorher
+            self._ausfuehren(ziel, arbeit, erledigt, lambda t: self.ersetzen_fragen(fund, t), rueck)
+        # Übersetzer: Knopf im Bestätigungsdialog, ersetzt das Passwort
+        self._bestaetigen(tr("Passwort im Haupttresor ersetzen?"), text, self._pw_quellen([q]), los, tr("Ersetzen"),
+                          fehlertext)
+
+    # --- Dubletten zusammenführen
+    def zusammenfuehren_fragen(self, d: abgleich.Dublette):
+        es = [e for e in self.f.eintraege if e.id in d.tresor_ids]
+        if len(es) < 2:
+            self.f._toast(tr("Dublette nicht mehr da – bitte neu einlesen"))
+            return
+        es.sort(key=lambda e: (e.pw_geaendert is not None, e.pw_geaendert.timestamp() if e.pw_geaendert else 0),
+                reverse=True)
+        behalten, weg = es[0], es[1:]
+        text = (tr("Behalten wird „{eintrag}“ (Passwort zuletzt geändert {datum:%d.%m.%Y}).").format(
+                    eintrag=behalten.name, datum=behalten.pw_geaendert) if behalten.pw_geaendert
+                else tr("Behalten wird „{eintrag}“ (Passwort zuletzt geändert unbekannt).").format(
+                    eintrag=behalten.name))
+        text += ("\n" + tr("Übernommen werden Adressen, Einmalcodes, Notizen und eigene Felder aus:") + "\n"
+                 + self._liste([e.name for e in weg])
+                 + "\n\n" + tr("Abweichende Passwörter bleiben als verborgene Felder erhalten; die übrigen Einträge "
+                                "kommen in den Papierkorb. Einträge mit Passkey oder Anhang bitte von Hand "
+                                "zusammenführen."))
+        ziel = self._ziel()
+
+        def los(_pws):
+            def arbeit(abbruch):
+                abbruch.pruefen()
+                return [ziel.zusammenfuehren(behalten.id, [e.id for e in weg])]
+
+            def erledigt(_a):
+                if self.ergebnis is not None and d in self.ergebnis.dubletten:
+                    self.ergebnis.dubletten.remove(d)
+
+            def rueck():
+                if self.ergebnis is not None and d not in self.ergebnis.dubletten:
+                    self.ergebnis.dubletten.append(d)
+            self._ausfuehren(ziel, arbeit, erledigt, lambda _t: None, rueck)
+        # Übersetzer: Knopf im Bestätigungsdialog, führt die Dubletten zusammen
+        self._bestaetigen(tr("Dubletten zusammenführen?"), text, [], los, tr("Zusammenführen"))
+
+
+    # ------------------------------------------------------------------ Bereinigen
+    def _kandidaten(self, q) -> list[tuple[abgleich.Fund, str]]:
+        kats = {abgleich.GLEICH} | ({abgleich.ABWEICHEND} if self.mit_veralteten else set())
+        neben = self.allgemein.neben(q.schluessel)
+        schon = neben.gruppe if neben.umgang == UMGANG_MARKIEREN else None
+        return [(f, ref) for f in (self.ergebnis.funde if self.ergebnis else []) if f.kategorie in kats
+                for (k, ref) in f.fundstellen if k == q.schluessel and (k, ref) not in f.geschuetzt
+                and not (schon and f.gruppen.get((k, ref)) == schon)]
+
+    def _bereinigen_gruppe(self, seite):
+        g = Adw.PreferencesGroup(
+            title=tr("Nebenspeicher bereinigen"),
+            description=tr("Was genau so im Haupttresor steht, kann aus dem Nebenspeicher weg (bzw. bei KeePass in "
+                           "eine Gruppe). Vorher wird neu gelesen und verglichen; fehlende oder neuere Zugänge "
+                           "bleiben immer stehen."))
+        r = Adw.SwitchRow(title=tr("Auch veraltete Zugänge bereinigen"),
+                          subtitle=tr("Tresor hat für denselben Zugang ein jüngeres Passwort"), active=self.mit_veralteten)
+        r.connect("notify::active", lambda w, _p: (setattr(self, "mit_veralteten", w.get_active()),
+                                                    self._spaeter_zeigen()))
+        g.add(r)
+        da = False
+        for q in self.quellen or []:
+            kand = self._kandidaten(q)
+            if not kand:
+                continue
+            da = True
+            n = len({ref for _, ref in kand})
+            umgang = self.allgemein.neben(q.schluessel).umgang
+            if umgang not in umgaenge(q.art):
+                umgang = UMGANG_STEHEN
+            z = Adw.ActionRow(title=q.name, use_markup=False,
+                              subtitle=ntr("{n} Zugang steht im Haupttresor", "{n} Zugänge stehen im Haupttresor",
+                                           n).format(n=n) + f" · {UMGANG_TEXT[umgang]}"
+                              + (" " + tr("(oben unter Nebenspeicher umstellen)") if umgang == UMGANG_STEHEN else ""))
+            z.add_prefix(Gtk.Image(icon_name=QUELL_ICON.get(q.art, "folder-symbolic")))
+            if umgang != UMGANG_STEHEN:
+                # Übersetzer: Knopf, löscht die Zugänge im Nebenspeicher
+                k = Gtk.Button(label=tr("In Gruppe verschieben") if umgang == UMGANG_MARKIEREN else tr("Löschen"),
+                               valign=Gtk.Align.CENTER, sensitive=not self.schreibt)
+                if umgang == UMGANG_LOESCHEN:
+                    k.add_css_class("destructive-action")
+                k.connect("clicked", lambda *_, q=q: self.bereinigen_fragen(q))
+                z.add_suffix(k)
+            g.add(z)
+        if da:
+            seite.add(g)
+
+    def bereinigen_fragen(self, q, fehlertext: str = ""):
+        grund = bereinigen.laeuft(q)
+        if grund:
+            self.f._toast(grund)
+            return
+        kand = self._kandidaten(q)
+        if not kand:
+            return
+        neben = self.allgemein.neben(q.schluessel)
+        markieren = neben.umgang == UMGANG_MARKIEREN
+        refs = list(dict.fromkeys(ref for _, ref in kand))
+        namen = list(dict.fromkeys(f"{f.name or f.anzeige} · {f.benutzer or tr('(ohne Benutzer)')}" for f, _ in kand))
+        n = len(refs)
+        text = (ntr("{n} Zugang aus {quelle} in die Gruppe „{gruppe}“ verschieben:",
+                    "{n} Zugänge aus {quelle} in die Gruppe „{gruppe}“ verschieben:", n).format(
+                    n=n, quelle=q.name, gruppe=neben.gruppe) if markieren
+                else ntr("{n} Zugang aus {quelle} löschen:", "{n} Zugänge aus {quelle} löschen:", n).format(
+                    n=n, quelle=q.name))
+        text += "\n" + self._liste(namen)
+        text += "\n\n" + tr("Vorher wird neu gelesen und mit dem Haupttresor verglichen – nur was dann noch genau so "
+                             "im Tresor steht, wird angefasst.")
+        ordner = "~/.local/share/tresorwart/sicherungen"
+        tage = bereinigen.SICHERUNG_TAGE
+        if q.art in ("firefox", "keepass"):
+            text += " " + ntr("Eine Sicherung der Datei kommt nach {ordner} und wird nach {n} Tag gelöscht.",
+                              "Eine Sicherung der Datei kommt nach {ordner} und wird nach {n} Tagen gelöscht.",
+                              tage).format(ordner=ordner, n=tage)
+        elif q.art == "schluesselbund":
+            text += " " + ntr("Eine Sicherung der Schlüsselbund-Dateien kommt nach {ordner} (nach {n} Tag gelöscht); "
+                              "Rückgängig geht hier nicht automatisch.",
+                              "Eine Sicherung der Schlüsselbund-Dateien kommt nach {ordner} (nach {n} Tagen gelöscht); "
+                              "Rückgängig geht hier nicht automatisch.", tage).format(ordner=ordner, n=tage)
+        elif q.art == "chromium":
+            text += " " + tr("Rückgängig ist bis zum Sperren möglich (Sicherung nur im Arbeitsspeicher).")
+        elif q.art == "bitwarden":
+            text += " " + tr("Die Einträge kommen in den Papierkorb des Kontos (30 Tage wiederherstellbar).")
+        hinweis = bereinigen.sync_hinweis(q)
+        if hinweis:
+            text += "\n\n⚠ " + hinweis
+        staerke_fn = self.f.staerke_fn
+        mit_veralteten = self.mit_veralteten
+        haupt = self.f.profil
+        haupt_client = self.f.bw
+
+        def los(pws):
+            pws = dict(pws)
+            gen = self._gen
+            abbruch = self._aktion_abbruch = fremdquellen.Abbruch()
+            self.schreibt = True
+            self._spaeter_zeigen()
+
+            def arbeit():
+                tresor = []
+                try:
+                    # Haupttresor frisch holen: anderswo Gelöschtes/Geändertes darf kein Beleg sein
+                    haupt_client.synchronisieren()
+                    tresor = modell.aus_bw_liste(haupt_client.eintraege(), lambda _pw, _h: 0)
+                    return bereinigen.bereinigen(q, refs, neben.umgang, neben.gruppe, tresor, staerke_fn,
+                                                 pws.get(q.schluessel), mit_veralteten, abbruch, haupt)
+                finally:
+                    pws.clear()
+                    tresor.clear()
+
+            def ende():
+                if self._aktion_abbruch is abbruch:
+                    self._aktion_abbruch = None
+                    self.schreibt = False
+
+            def fertig(b):
+                ende()
+                if not self._gueltig(gen):
+                    b.vergessen()
+                    return
+                weg = set(b.refs)
+                alt = []
+                for f in list(self.ergebnis.funde if self.ergebnis else []):
+                    rest = [(k, r) for (k, r) in f.fundstellen if not (k == q.schluessel and r in weg)]
+                    if len(rest) != len(f.fundstellen):
+                        entfernt = [x for x in f.fundstellen if x not in rest]
+                        alt.append((f, entfernt, q.name in f.quellen))
+                        f.fundstellen = rest
+                        if not any(k == q.schluessel for k, _ in rest) and q.name in f.quellen:
+                            f.quellen.remove(q.name)
+                        if not rest:
+                            self.ergebnis.funde.remove(f)
+
+                erg_damals = self.ergebnis
+
+                def rueck():
+                    if self.ergebnis is not erg_damals:        # inzwischen neu verglichen
+                        return
+                    for f, entfernt, hatte_quelle in alt:      # nur das Eigene zurück
+                        f.fundstellen += [x for x in entfernt if x not in f.fundstellen]
+                        if hatte_quelle and q.name not in f.quellen:
+                            f.quellen.append(q.name)
+                        if f not in self.ergebnis.funde:
+                            self.ergebnis.funde.append(f)
+                if b.rueckgaengig_moeglich:
+                    self.bereinigt.append(b)
+                    toast = Adw.Toast(title=b.text, button_label=tr("Rückgängig"), timeout=10)
+                    toast.connect("button-clicked", lambda *_: self._bereinigen_rueck(b, rueck))
+                    self.f.toasts.add_toast(toast)
+                else:
+                    self.f._toast(b.text)
+                self._spaeter_zeigen()
+
+            def fehler(e):
+                ende()
+                if not self._gueltig(gen):
+                    return
+                if isinstance(e, fremdquellen.HauptpasswortNoetig):
+                    self.mit_hp.add(q.schluessel)
+                    self.bereinigen_fragen(q, str(e))
+                else:
+                    self.f._toast(str(e) if isinstance(e, (fremdquellen.QuelleFehler, schreiben.BwFehler))
+                                  else tr("Bereinigen fehlgeschlagen ({fehler})").format(fehler=type(e).__name__))
+                self._spaeter_zeigen()
+            self.f._bw(arbeit, fertig, fehler)
+        # Übersetzer: Knöpfe im Bestätigungsdialog („Verschieben“ in eine KeePass-Gruppe, „Löschen“ der Zugänge)
+        self._bestaetigen(tr("{quelle} bereinigen?").format(quelle=q.name), text, self._pw_quellen([q]), los,
+                          tr("Verschieben") if markieren else tr("Löschen"), fehlertext)
+
+    def _bereinigen_rueck(self, b, rueck_ui):
+        if b not in self.bereinigt or self.schreibt:
+            self.f._toast(tr("Rückgängig gerade nicht möglich"))
+            return
+        gen = self._gen
+        self.schreibt = True
+
+        def fertig(text):
+            self.schreibt = False
+            if self._gueltig(gen):
+                self.bereinigt.remove(b)
+                rueck_ui()
+                self.f._toast(text)
+                self._spaeter_zeigen()
+
+        def fehler(e):
+            self.schreibt = False
+            if self._gueltig(gen):
+                self.f._toast(tr("Rückgängig fehlgeschlagen: {grund}").format(grund=e)
+                              if isinstance(e, fremdquellen.QuelleFehler)
+                              else tr("Rückgängig fehlgeschlagen ({fehler})").format(fehler=type(e).__name__))
+        self.f._bw(b.rueckgaengig, fertig, fehler)
+
+
+def _punkt(stufe: str) -> Gtk.Widget:
+    from tresorwart.fenster import punkt
+    return punkt(stufe)
