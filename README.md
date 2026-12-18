@@ -53,6 +53,8 @@ server of its own. You can keep several accounts side by side. The interface is 
 
 ![Comparison result](docs/bilder/5-ergebnis-en.png)
 
+![Merging duplicates](docs/bilder/6-zusammenfuehren-en.png)
+
 ## Installation
 
 The commands are for Arch Linux; on other distributions install the same packages under their names

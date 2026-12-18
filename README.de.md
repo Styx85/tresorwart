@@ -55,6 +55,8 @@ und Englisch.
 
 ![Ergebnis des Abgleichs](docs/bilder/5-ergebnis-de.png)
 
+![Dubletten zusammenführen](docs/bilder/6-zusammenfuehren-de.png)
+
 ## Installation
 
 Die Befehle sind für Arch Linux. Auf anderen Distributionen dieselben Pakete unter ihrem dortigen
