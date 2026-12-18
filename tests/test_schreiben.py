@@ -525,3 +525,44 @@ def test_vergleich_benutzer_und_genaue_passwoerter():
     zeilen = {z.schluessel: z for z in v.zeilen}
     assert zeilen["benutzer"].wahl and zeilen["passwort"].wahl
     assert "abc" not in repr(v.zeilen) and "abc" not in repr(v.konflikte)
+
+
+def test_vergleich_adressen_zeigt_nur_neue():
+    M = schreiben.Merkmale
+    lang = "https://access.example/realms/x/protocol/openid-connect/auth?response_type=code&state=abc"
+    v = schreiben.vergleich([M("1", "X", "p", "", "", [], adressen=["https://a.example"]),
+                             M("2", "X", "p", "", "", [], adressen=["https://a.example", lang]),
+                             M("3", "X", "p", "", "", [], adressen=["https://a.example"])])
+    z = {r.schluessel: r for r in v.zeilen}["adressen"]
+    assert z.werte[0] == "https://a.example"
+    assert z.werte[1].startswith("+ https://access.example/") and z.werte[1].endswith("?…") and "state" not in z.werte[1]
+    assert z.werte[2] == "(gleich)"
+
+
+def test_zusammenfuehren_mit_bearbeitung():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    a = z.uebernehmen(schreiben.Uebernahme("Shop", "max", "s-1", ["https://shop.example"]))
+    b = z.uebernehmen(schreiben.Uebernahme("Shop alt", "max", "s-1", ["https://shop.example/login?state=x"]))
+    bw.items[b.neu_id]["notes"] = "alt"
+    v = z.zusammenfuehren_pruefen(a.neu_id, [b.neu_id])
+    assert v.adressen_alle == ["https://shop.example", "https://shop.example/login?state=x"]
+    assert v.notizen_alle == "alt"
+    z.zusammenfuehren(a.neu_id, [b.neu_id], {"name_text": " Mein Shop ", "benutzer_text": "max@shop",
+                                              "notizen_text": "neu", "adressen_weg": ("https://shop.example/login?state=x",)})
+    it = bw.items[a.neu_id]
+    assert it["name"] == "Mein Shop" and it["login"]["username"] == "max@shop" and it["notes"] == "neu"
+    assert [u["uri"] for u in it["login"]["uris"]] == ["https://shop.example"]
+
+
+def test_keepass_zusammenfuehren_mit_bearbeitung(kdbx):
+    c, a_id, b_id = kdbx
+    z = schreiben.ziel_fuer(c)
+    v = z.zusammenfuehren_pruefen(a_id, [b_id])
+    assert "https://www.kino.example" in v.adressen_alle
+    z.zusammenfuehren(a_id, [b_id], {"name_text": "Kino neu", "benutzer_text": "moritz", "notizen_text": "",
+                                     "adressen_weg": ("https://kino.example",)})
+    import uuid
+    e = _neu_oeffnen(c).find_entries(uuid=uuid.UUID(a_id), first=True)
+    assert e.title == "Kino neu" and e.username == "moritz" and not e.notes
+    assert e.url == "https://www.kino.example" and not e.get_custom_property("KP2A_URL")

@@ -256,3 +256,12 @@ def test_merkmale_ohne_inhalt():
     e = modell.aus_bw_liste([it], stark)[0]
     assert e.hat_notizen and e.hat_felder and not e.hat_anhang
     assert "GEHEIME" not in repr(vars(e)) and "1234" not in repr(vars(e))
+
+
+def test_toast_text_ohne_markup():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from tresorwart.zeilen import toast_text
+    t = toast_text("„1&1 <b>“ zusammengeführt", timeout=3)
+    assert t.get_title() == "„1&1 <b>“ zusammengeführt" and not t.get_use_markup()

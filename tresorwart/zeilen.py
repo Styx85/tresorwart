@@ -17,3 +17,12 @@ def textzeile(klasse=Adw.ActionRow, title: str = "", subtitle: str = "", **kw):
     r.set_title(title)
     r.set_subtitle(subtitle)
     return r
+
+
+def toast_text(title: str = "", **kw) -> Adw.Toast:
+    """Toast mit fremdem Text (z. B. Eintragsnamen mit „&“) – nie als Markup lesen, sonst bleibt er leer.
+    EN: toast with foreign text – never parsed as markup, otherwise it stays blank."""
+    t = Adw.Toast(**kw)
+    t.set_use_markup(False)
+    t.set_title(title)
+    return t

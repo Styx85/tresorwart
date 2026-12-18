@@ -23,7 +23,7 @@ from tresorwart.einstellungen import (ANBIETER, ANMELDEWEG_METHODE, ANMELDEWEGE,
                                       neuer_name, server_name, zuletzt_merken)
 from tresorwart.hibp import HibpPruefer
 from tresorwart.i18n import ntr, tr, zahl
-from tresorwart.zeilen import textzeile
+from tresorwart.zeilen import textzeile, toast_text
 from tresorwart.modell import GELB, GRAU, GRUEN, INFO, ROT, Eintrag
 from tresorwart.verzeichnis import Verzeichnis
 from tresorwart.zwischenablage import LOESCHEN_NACH_S, GeheimeAblage
@@ -1560,7 +1560,7 @@ class Fenster(Adw.ApplicationWindow):
             return
         self.ablage.setzen(passwort.erzeugen(20))
         self._oeffnen(f"https://{host}/.well-known/change-password")
-        t = Adw.Toast(title=tr("Neues Passwort in der Zwischenablage – wird in {sekunden} s gelöscht. "
+        t = toast_text(tr("Neues Passwort in der Zwischenablage – wird in {sekunden} s gelöscht. "
                                "Nach dem Ändern in Bitwarden speichern.").format(sekunden=LOESCHEN_NACH_S),
                       timeout=10)
         # Übersetzer: Knopf im Hinweis, öffnet die Startseite des Kontos
@@ -1577,4 +1577,4 @@ class Fenster(Adw.ApplicationWindow):
         GLib.idle_add(_einmal, lambda _: self._neu_bewerten(), None)
 
     def _toast(self, text: str):
-        self.toasts.add_toast(Adw.Toast(title=text))
+        self.toasts.add_toast(toast_text(text))

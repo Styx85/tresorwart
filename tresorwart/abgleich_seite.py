@@ -12,7 +12,7 @@ from __future__ import annotations
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from tresorwart import abgleich, bereinigen, fremdquellen, modell, pruefung, schreiben
-from tresorwart.zeilen import textzeile
+from tresorwart.zeilen import textzeile, toast_text
 from tresorwart.i18n import ntr, tr
 from tresorwart.einstellungen import (ART_BITWARDEN, ART_KEEPASS, ARTEN_LOKAL, ARTEN_SCHREIBBAR, UMGANG_LOESCHEN, UMGANG_MARKIEREN, UMGANG_STEHEN,
                                       UMGANG_TEXT, Allgemein, Profil)
@@ -706,7 +706,7 @@ class AbgleichSeite:
             text = ntr("{text} – rückgängig nur die letzte ({n})", "{text} – rückgängig nur die letzten {n}",
                        n).format(text=text, n=n)
             rueck = None                   # Anzeige danach per Neu-Einlesen, nicht per Teil-Rückgabe
-        toast = Adw.Toast(title=text, button_label=tr("Rückgängig"), timeout=10)
+        toast = toast_text(text, button_label=tr("Rückgängig"), timeout=10)
         toast.connect("button-clicked", lambda *_: self._rueckgaengig(ziel, list(aktionen), rueck))
         self.f.toasts.add_toast(toast)
 
@@ -1143,7 +1143,24 @@ class AbgleichSeite:
             if unter:
                 kopf.append(lab(unter, ["caption", "dim-label"]))
             grid.attach(kopf, j + 1, 0, 1, 1)
-        grid.attach(Gtk.Separator(), 0, 1, n + 1, 1)
+        erg_kopf = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        erg_kopf.append(lab(tr("Ergebnis"), ["heading"]))
+        erg_kopf.append(lab(tr("bearbeitbar"), ["caption", "accent"]))
+        grid.attach(erg_kopf, n + 1, 0, 1, 1)
+        grid.attach(Gtk.Separator(), 0, 1, n + 2, 1)
+        spalte_von = {sid: j for j, (sid, _n, _u) in enumerate(v.spalten)}
+        editoren: dict[str, object] = {}          # name/benutzer: Gtk.Entry, notizen: Gtk.TextBuffer
+        adress_haken: list[tuple[Gtk.CheckButton, str]] = []
+
+        def erster_wert(key):
+            return next((t for t in v.texte.get(key, []) if t), "")
+
+        def vorgabe(key, auswahl):
+            if auswahl == "alle":
+                return v.notizen_alle
+            if auswahl in spalte_von:
+                return v.texte[key][spalte_von[auswahl]]
+            return v.notizen_alle if key == "notizen" else (v.texte[key][0] or erster_wert(key))
         knoepfe: dict[str, list[tuple[Gtk.CheckButton, str]]] = {}
         zeile_nr = 2
         for z in v.zeilen:
@@ -1162,7 +1179,10 @@ class AbgleichSeite:
                     liste.append((cb, v.spalten[j][0]))
                     grid.attach(cb, j + 1, zeile_nr, 1, 1)
                 else:
-                    grid.attach(lab(w, [] if z.wahl or j == 0 else ["dim-label"]), j + 1, zeile_nr, 1, 1)
+                    # grau = nichts Neues (gleich oder leer); „+ …“ = kommt dazu
+                    # EN: dimmed = nothing new; "+ …" = gets added
+                    grau = j > 0 and not z.wahl and (w in ("–", "", tr("(gleich)")) or w == z.werte[0])
+                    grid.attach(lab(w, ["dim-label"] if grau else []), j + 1, zeile_nr, 1, 1)
             if z.wahl:
                 if z.mit_alle:
                     alle_cb = Gtk.CheckButton(child=lab(tr("alle zusammen"), ["caption"], 16))
@@ -1173,16 +1193,48 @@ class AbgleichSeite:
                 else:
                     (next((cb for cb, i in liste if i == behalten.id), None) or liste[0][0]).set_active(True)
                 knoepfe[z.schluessel] = liste
+            # Ergebnis-Spalte – EN: result column
+            if z.schluessel in ("name", "benutzer", "notizen"):
+                key = z.schluessel
+                aktiv = next((i for cb, i in knoepfe.get(key, []) if cb.get_active()), None)
+                start = vorgabe(key, aktiv)
+                if key == "notizen":
+                    puffer = Gtk.TextBuffer(text=start)
+                    tv_n = Gtk.TextView(buffer=puffer, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=6,
+                                        bottom_margin=6, left_margin=6, right_margin=6)
+                    rahmen = Gtk.ScrolledWindow(child=tv_n, min_content_height=90, max_content_height=200,
+                                                propagate_natural_height=True, css_classes=["card"],
+                                                hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=240)
+                    grid.attach(rahmen, n + 1, zeile_nr, 1, 1)
+                    editoren[key] = puffer
+                else:
+                    feld = Gtk.Entry(text=start, width_chars=22, valign=Gtk.Align.START)
+                    grid.attach(feld, n + 1, zeile_nr, 1, 1)
+                    editoren[key] = feld
+                for cb, i in knoepfe.get(key, []):
+                    def umgeschaltet(knopf, key=key, i=i):
+                        if knopf.get_active():
+                            editoren[key].set_text(vorgabe(key, i))    # Entry und TextBuffer
+                    cb.connect("toggled", umgeschaltet)
+            elif z.schluessel == "adressen" and v.adressen_alle:
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                for u in v.adressen_alle:
+                    kurz = u if len(u) <= 48 else u[:46] + "…"
+                    h = Gtk.CheckButton(child=lab(kurz), active=True, tooltip_text=u)
+                    box.append(h)
+                    adress_haken.append((h, u))
+                grid.attach(box, n + 1, zeile_nr, 1, 1)
             zeile_nr += 1
-        hinweis = tr("Fett = Werte unterscheiden sich: bitte wählen, was gelten soll. Alles andere wird vereint: "
-                     "Adressen, Notizen und Felder kommen dazu, Leeres wird aufgefüllt. Nicht gewählte Passwörter, "
+        hinweis = tr("Fett = Werte unterscheiden sich: bitte wählen, was gelten soll. Name, Benutzer und Notizen "
+                     "lassen sich rechts unter „Ergebnis“ noch ändern, Adressen ohne Haken fallen weg. Alles andere "
+                     "wird vereint: Felder kommen dazu, Leeres wird aufgefüllt. Nicht gewählte Passwörter, "
                      "Einmalcodes und verborgene Felder bleiben als verborgenes Feld „… (Dublette)“ erhalten. "
                      "Gleicher Buchstabe = gleiches Passwort.")
-        grid.attach(Gtk.Separator(), 0, zeile_nr, n + 1, 1)
-        grid.attach(lab(hinweis, ["caption", "dim-label"], 30 + 24 * n), 0, zeile_nr + 1, n + 1, 1)
+        grid.attach(Gtk.Separator(), 0, zeile_nr, n + 2, 1)
+        grid.attach(lab(hinweis, ["caption", "dim-label"], 30 + 24 * (n + 1)), 0, zeile_nr + 1, n + 2, 1)
 
         sw = Gtk.ScrolledWindow(child=grid, propagate_natural_height=True, propagate_natural_width=True,
-                                max_content_height=560, max_content_width=1100, vexpand=True)
+                                max_content_height=560, max_content_width=1200, vexpand=True)
         abbr = Gtk.Button(label=tr("Abbrechen"))
         los_k = Gtk.Button(label=tr("Zusammenführen"), css_classes=["suggested-action"])
         leiste = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_top=6, margin_bottom=12, margin_end=18)
@@ -1193,12 +1245,20 @@ class AbgleichSeite:
         tv.add_top_bar(kopfzeile)
         tv.add_bottom_bar(leiste)
         dlg = Adw.Dialog(title=tr("Dubletten zusammenführen"), child=tv,
-                         content_width=min(1100, 200 + 260 * n), content_height=640)
+                         content_width=min(1200, 460 + 260 * n), content_height=640)
         gen = self._gen
 
         def los(*_a):
             wahl = {k: next((i for cb, i in liste if cb.get_active()), None) for k, liste in knoepfe.items()}
             wahl = {k: x for k, x in wahl.items() if x}
+            for key, ed in editoren.items():
+                if isinstance(ed, Gtk.Entry):
+                    wahl[f"{key}_text"] = ed.get_text()
+                else:
+                    wahl[f"{key}_text"] = ed.get_text(ed.get_start_iter(), ed.get_end_iter(), False)
+                    ed.set_text("")
+            if adress_haken:
+                wahl["adressen_weg"] = tuple(u for h, u in adress_haken if not h.get_active())
             dlg.close()
             if not self._gueltig(gen):
                 return
@@ -1369,7 +1429,7 @@ class AbgleichSeite:
                             self.ergebnis.funde.append(f)
                 if b.rueckgaengig_moeglich:
                     self.bereinigt.append(b)
-                    toast = Adw.Toast(title=b.text, button_label=tr("Rückgängig"), timeout=10)
+                    toast = toast_text(b.text, button_label=tr("Rückgängig"), timeout=10)
                     toast.connect("button-clicked", lambda *_: self._bereinigen_rueck(b, rueck))
                     self.f.toasts.add_toast(toast)
                 else:

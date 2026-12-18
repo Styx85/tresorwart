@@ -153,6 +153,10 @@ class Vergleich:
     spalten: list[tuple[str, str, str]]          # (Eintrags-ID, Name, Untertitel)
     zeilen: list[Zeile]
     konflikte: list[Konflikt]
+    # zum Bearbeiten im Dialog (Klartext nur für Anzeige, nie loggen) – EN: for editing in the dialog
+    texte: dict[str, list[str]] = field(default_factory=dict, repr=False)   # name/benutzer/notizen je Spalte
+    notizen_alle: str = field(default="", repr=False)                        # wie beim Zusammenführen vereint
+    adressen_alle: list[str] = field(default_factory=list, repr=False)       # Vereinigung in Reihenfolge
 
 
 def vergleich(eintraege: list[Merkmale]) -> Vergleich:
@@ -178,12 +182,30 @@ def vergleich(eintraege: list[Merkmale]) -> Vergleich:
         t = (t or "").strip()
         return (t[:n] + "…" if len(t) > n else t) or "–"
 
+    def kurz_url(u: str) -> str:
+        if len(u) <= 60:
+            return u
+        basis, frage, _rest = u.partition("?")
+        if len(basis) > 56:
+            basis = basis[:56] + "…"
+        return basis + ("?…" if frage else "")
+
+    # Spalte 0 = bleibt; bei den anderen nur zeigen, was dazukommt („+ …“)
+    # EN: column 0 = kept; other columns show only what is added ("+ …")
+    adressen_werte = ["\n".join(kurz_url(u) for u in eintraege[0].adressen) or "–"]
+    bekannt = set(eintraege[0].adressen)
+    for m in eintraege[1:]:
+        neu = [u for u in m.adressen if u not in bekannt]
+        bekannt.update(neu)
+        adressen_werte.append("\n".join("+ " + kurz_url(u) for u in neu) if neu
+                              else (tr("(gleich)") if m.adressen else "–"))
+
     z: list[Zeile] = [
         Zeile("name", tr("Name"), [m.name or "–" for m in eintraege], "name" in wahl),
         Zeile("benutzer", tr("Benutzer"), [m.benutzer or "–" for m in eintraege], "benutzer" in wahl),
         Zeile("passwort", tr("Passwort"), buchstaben([m.passwort for m in eintraege], "••••••"), "passwort" in wahl),
         Zeile("totp", tr("Einmalcode"), buchstaben([m.totp for m in eintraege], tr("vorhanden")), "totp" in wahl),
-        Zeile("adressen", tr("Adressen"), ["\n".join(m.adressen) or "–" for m in eintraege]),
+        Zeile("adressen", tr("Adressen"), adressen_werte),
         Zeile("notizen", tr("Notizen"), [kurz(m.notizen) for m in eintraege], "notizen" in wahl, mit_alle=True),
         Zeile("ordner", tr("Ordner"), [m.ordner_name or ("…" if m.ordner else "–") for m in eintraege], "ordner" in wahl),
         Zeile("favorit", tr("Favorit"), [tr("ja") if m.favorit else "–" for m in eintraege]),
@@ -198,7 +220,15 @@ def vergleich(eintraege: list[Merkmale]) -> Vergleich:
     z = [x for x in z if any(w not in ("–", "") for w in x.werte)]
     spalten = [(m.id, m.name or "–", tr("geändert {datum}").format(datum=m.geaendert) if m.geaendert else "")
                for m in eintraege]
-    return Vergleich(spalten, z, k)
+    notizen: list[str] = []
+    for m in eintraege:
+        t = (m.notizen or "").strip()
+        if t and not any(t in x for x in notizen):
+            notizen.append(t)
+    texte = {"name": [m.name for m in eintraege], "benutzer": [m.benutzer for m in eintraege],
+             "notizen": [m.notizen or "" for m in eintraege]}
+    alle_adressen = list(dict.fromkeys(u for m in eintraege for u in m.adressen))
+    return Vergleich(spalten, z, k, texte, "\n\n".join(notizen), alle_adressen)
 
 
 def _vergessen(d) -> None:
@@ -616,6 +646,16 @@ class Schreiber(Ziel):
         if any(a.get("favorite") for a in andere):
             haupt["favorite"] = True
         haupt["reprompt"] = max(int(d.get("reprompt") or 0) for d in alle)
+        # im Dialog bearbeitet – EN: edited in the dialog
+        if (t := w.get("name_text")) and isinstance(t, str) and t.strip():
+            haupt["name"] = t.strip()
+        if isinstance(w.get("benutzer_text"), str):
+            login["username"] = w["benutzer_text"] if w["benutzer_text"].strip() else None
+        if isinstance(w.get("notizen_text"), str):
+            haupt["notes"] = w["notizen_text"].strip() or None
+        if isinstance(w.get("adressen_weg"), (list, tuple)):
+            weg = set(w["adressen_weg"])                      # nur ausdrücklich abgewählte entfernen
+            login["uris"] = [u for u in login["uris"] if u.get("uri") not in weg]
         try:
             r = self._schreiben("PUT", f"/object/item/{behalten_id}", haupt)
         except BaseException:
@@ -876,7 +916,8 @@ class KeePassZiel(Ziel):
                         [(k, v or "", 1 if e.is_custom_property_protected(k) else 0) for k, v in eigene.items()
                          if not k.startswith(self._SONDER)],
                         pfad, pfad, d.strftime("%d.%m.%Y") if d else "", e.username or "",
-                        ([e.url] if e.url else []) + [v for k, v in eigene.items() if k.startswith("KP2A_URL") and v])
+                        ([e.url] if e.url else []) + [v for k, v in eigene.items()
+                                                      if k.startswith(("KP2A_URL", "URL_")) and v])
 
     def zusammenfuehren_pruefen(self, behalten_id: str, weg_ids: list[str]) -> Vergleich:
         kp, _vorher = self._vorbereiten()
@@ -989,6 +1030,24 @@ class KeePassZiel(Ziel):
                 if t and t not in gesehen_otp:
                     gesehen_otp.add(t)
                     haupt.set_custom_property(frei(FELD_TOTP_DUBLETTE), t, protect=True)
+            # im Dialog bearbeitet – EN: edited in the dialog
+            if (t := w.get("name_text")) and isinstance(t, str) and t.strip():
+                haupt.title = t.strip()
+            if isinstance(w.get("benutzer_text"), str):
+                haupt.username = w["benutzer_text"] if w["benutzer_text"].strip() else ""
+            if isinstance(w.get("notizen_text"), str):
+                haupt.notes = w["notizen_text"].strip()
+            if isinstance(w.get("adressen_weg"), (list, tuple)):
+                weg = set(w["adressen_weg"])                  # nur ausdrücklich abgewählte entfernen
+                vorhanden = ([haupt.url] if haupt.url else []) + [
+                    v for k, v in (haupt.custom_properties or {}).items() if k.startswith("KP2A_URL")]
+                bleiben = [u for u in vorhanden if u not in weg]
+                for k in [k for k, v in (haupt.custom_properties or {}).items() if k.startswith("URL_") and v in weg]:
+                    haupt.delete_custom_property(k)
+                for k in [k for k in (haupt.custom_properties or {}) if k.startswith("KP2A_URL")]:
+                    haupt.delete_custom_property(k)
+                haupt.url = bleiben[0] if bleiben else ""
+                self._url_setzen(haupt, bleiben[1:])
             if (q := gewaehlt("ordner")) is not None and q.group is not None and q.group != haupt.group:
                 kp.move_entry(haupt, q.group)
             for a in andere:
