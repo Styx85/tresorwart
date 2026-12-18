@@ -4,7 +4,7 @@
 set -eu
 HIER=$(cd "$(dirname "$0")" && pwd)
 BIN="$HOME/.local/bin/tresorwart"
-mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 cat > "$BIN" <<EOS
 #!/bin/sh
 export PYTHONPATH="$HIER\${PYTHONPATH:+:\$PYTHONPATH}"
@@ -12,7 +12,12 @@ exec python3 -m tresorwart "\$@"
 EOS
 chmod 755 "$BIN"
 sed "s|@BIN@|$BIN|g" "$HIER/data/io.github.Styx85.Tresorwart.desktop.in" > "$HOME/.local/share/applications/io.github.Styx85.Tresorwart.desktop"
-cp "$HIER/data/io.github.Styx85.Tresorwart.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/"
+# Symbol: groß (scalable), Kleinfassung für 16/32 px, einfarbig (symbolic)
+# EN: icon: large (scalable), simplified small version for 16/32 px, monochrome (symbolic)
+for d in scalable 32x32 16x16 symbolic; do
+    mkdir -p "$HOME/.local/share/icons/hicolor/$d/apps"
+    cp "$HIER/data/icons/hicolor/$d/apps/"*.svg "$HOME/.local/share/icons/hicolor/$d/apps/"
+done
 command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 # Übersetzungen bauen (gettext); ohne msgfmt bleibt die App einfach Deutsch
