@@ -104,6 +104,7 @@ def als_item(e, kp=None) -> dict:
         "id": str(e.uuid),
         "type": 1,
         "_gruppe": (e.group.name or "") if e.group is not None and e.group != getattr(kp, "root_group", None) else "",
+        "_ordner": "/".join(x for x in (e.group.path if e.group is not None else []) if x),
         "name": e.title or "",
         "creationDate": _iso(e.ctime),
         "revisionDate": _iso(e.mtime),

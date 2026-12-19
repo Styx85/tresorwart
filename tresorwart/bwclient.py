@@ -311,10 +311,23 @@ class BwClient:
     def synchronisieren(self) -> None:
         self._anfrage("POST", "/sync", zeit=60)
 
+    def ordner(self) -> dict[str, str]:
+        """Ordner-ID → Name (leer, wenn bw keine Liste liefert)."""
+        try:
+            liste = self._anfrage("GET", "/list/object/folders").get("data") or []
+        except BwFehler:
+            return {}
+        return {f["id"]: f.get("name") or "" for f in liste if isinstance(f, dict) and f.get("id")}
+
     def eintraege(self) -> list[dict]:
         daten = self._anfrage("GET", "/list/object/items").get("data")
         if not isinstance(daten, list):
             raise BwFehler(tr("Unerwartete Antwort von bw"))
+        namen = self.ordner()
+        for it in daten:
+            if isinstance(it, dict) and it.get("folderId"):
+                # unbekannter Name (Liste fehlgeschlagen/neu): „?“ = hat einen Ordner, nie umsortieren
+                it["_ordner"] = namen.get(it["folderId"]) or "?"
         return daten
 
     def sperren(self) -> None:

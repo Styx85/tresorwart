@@ -211,6 +211,7 @@ class FakeBw:
     def __init__(self):
         self.items, self.papierkorb, self.n, self.sync_fehler, self.delete_fehler = {}, {}, 0, False, False
         self.aufrufe = []
+        self.ordner, self.ordner_alt = {"f-a": "Bank", "f-b": "Alt"}, {}
 
     def _rev(self):
         self.n += 1
@@ -222,13 +223,31 @@ class FakeBw:
         if pfad == "/sync":
             if self.sync_fehler:
                 raise BwFehler("sync kaputt")
+            self.ordner_alt = {}
             return {}
         if m == "POST" and pfad == "/object/item":
             i = f"id{len(self.items) + len(self.papierkorb) + 1}"
             self.items[i] = {**_c.deepcopy(koerper), "id": i, "revisionDate": self._rev()}
             return _c.deepcopy(self.items[i])
+        if pfad.startswith("/list/object/items?folderid="):
+            f = pfad.rsplit("=", 1)[1]
+            return {"data": [v for v in self.items.values() if v.get("folderId") == f]}
+        if pfad.startswith("/list/object/items") and "folderid" not in pfad:
+            # wie echt: Archiviertes nur mit archived=true, dann aber nichts anderes
+            return {"data": [_c.deepcopy(v) for v in (self.papierkorb if "trash" in pfad else self.items).values()
+                             if bool(v.get("archivedDate")) == ("archived" in pfad)]}
         if pfad == "/list/object/folders":
-            return {"data": [{"id": "f-a", "name": "Bank"}, {"id": "f-b", "name": "Alt"}]}
+            # wie echt: gelöschte Ordner stehen bis zum nächsten Sync noch in der Liste
+            return {"data": [{"id": i, "name": n} for i, n in {**self.ordner, **self.ordner_alt}.items()]}
+        if m == "POST" and pfad == "/object/folder":
+            self.ordner_nr = getattr(self, "ordner_nr", 0) + 1       # wie echt: IDs nie wiederverwendet
+            i = f"f{self.ordner_nr}"
+            self.ordner[i] = koerper["name"]
+            return {"id": i, "name": koerper["name"]}
+        if m == "DELETE" and pfad.startswith("/object/folder/"):
+            i = pfad.rsplit("/", 1)[1]
+            self.ordner_alt[i] = self.ordner.pop(i)
+            return {}
         i = pfad.rsplit("/", 1)[1]
         if m == "GET":
             return _c.deepcopy(self.items[i])
@@ -566,3 +585,231 @@ def test_keepass_zusammenfuehren_mit_bearbeitung(kdbx):
     e = _neu_oeffnen(c).find_entries(uuid=uuid.UUID(a_id), first=True)
     assert e.title == "Kino neu" and e.username == "moritz" and not e.notes
     assert e.url == "https://www.kino.example" and not e.get_custom_property("KP2A_URL")
+
+
+def test_bitwarden_ordner_zuordnen_und_rueckgaengig():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    a = z.uebernehmen(schreiben.Uebernahme("Router", "admin", "r-1", ["http://192.168.1.1"]))
+    b = z.uebernehmen(schreiben.Uebernahme("Sparkasse", "max", "s-1", ["https://sparkasse.de"]))
+    bw.ordner["f-c"] = "Firefox Import"
+    bw.items[b.neu_id]["folderId"] = "f-c"
+    c = z.uebernehmen(schreiben.Uebernahme("Privat", "max", "p-1"))
+    bw.items[c.neu_id]["folderId"] = "f-b"                       # echter Ordner: nie anfassen
+    akt = z.ordner_zuordnen({a.neu_id: "Heimnetz & Geräte/Zuhause", b.neu_id: "bank", c.neu_id: "Bank"})
+    namen = {v: k for k, v in bw.ordner.items()}
+    assert {"Heimnetz & Geräte", "Heimnetz & Geräte/Zuhause"} <= set(namen)
+    assert bw.items[a.neu_id]["folderId"] == namen["Heimnetz & Geräte/Zuhause"]
+    assert bw.items[b.neu_id]["folderId"] == "f-a" and bw.items[b.neu_id]["login"]["password"] == "s-1"
+    assert bw.items[c.neu_id]["folderId"] == "f-b" and "1 übersprungen" in akt.text
+    assert len(akt.neue_ordner) == 2 and "r-1" not in repr(akt)
+    # inzwischen hat jemand etwas in den neuen Unterordner gelegt → der darf beim Rückgängig nicht weg
+    neu = akt.neue_ordner[1]
+    d = z.uebernehmen(schreiben.Uebernahme("NAS", "admin", "n-1"))
+    bw.items[d.neu_id]["folderId"] = neu
+    z._journal.remove(d)                                          # nur die Ordner-Aktion zurücknehmen
+    z.rueckgaengig()
+    assert not bw.items[a.neu_id].get("folderId") and bw.items[b.neu_id]["folderId"] == "f-c"
+    assert neu in bw.ordner and bw.items[d.neu_id]["folderId"] == neu
+    assert set(bw.ordner.values()) == {"Bank", "Alt", "Firefox Import", "Heimnetz & Geräte",
+                                       "Heimnetz & Geräte/Zuhause"}
+
+
+def test_keepass_ordner_zuordnen(kdbx):
+    c, a_id, b_id = kdbx
+    z = schreiben.ziel_fuer(c)
+    z.ordner_zuordnen({a_id: "Unterhaltung/Kino", b_id: "Unterhaltung"})
+    import uuid
+    kp = _neu_oeffnen(c)
+    a = kp.find_entries(uuid=uuid.UUID(a_id), first=True)
+    b = kp.find_entries(uuid=uuid.UUID(b_id), first=True)
+    assert a.group.path == ["Unterhaltung", "Kino"] and b.group.path == ["Unterhaltung"]
+    assert {i["_ordner"] for i in c.eintraege()} == {"Unterhaltung/Kino", "Unterhaltung"}
+    z.rueckgaengig()
+    assert all(not [p for p in e.group.path if p] for e in _neu_oeffnen(c).entries)
+
+
+def test_bitwarden_ordner_schreibweise_des_vorhandenen_elternordners():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    bw.ordner["f-h"] = "heimnetz"
+    a = z.uebernehmen(schreiben.Uebernahme("Router", "admin", "r-1", ["http://192.168.1.1"]))
+    z.ordner_zuordnen({a.neu_id: "Heimnetz/Zuhause"})
+    assert "heimnetz/Zuhause" in bw.ordner.values() and "Heimnetz" not in bw.ordner.values()
+
+
+def test_bitwarden_leere_ordner_loeschen_und_rueckgaengig():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    bw.ordner = {"f-i": "Firefox Import", "f-p": "Haus", "f-k": "Haus/Garten", "f-l": "Leer", "f-m": "Leer/Unten",
+                 "f-t": "Nur Papierkorb", "f-x": "Leerer"}
+    a = z.uebernehmen(schreiben.Uebernahme("Kino", "max", "k-1"))
+    b = z.uebernehmen(schreiben.Uebernahme("Pumpe", "max", "p-1"))
+    c = z.uebernehmen(schreiben.Uebernahme("Alt", "max", "a-1"))
+    bw.items[a.neu_id]["folderId"], bw.items[b.neu_id]["folderId"] = "f-i", "f-k"
+    bw.items[c.neu_id]["folderId"] = "f-t"
+    bw.papierkorb[c.neu_id] = bw.items.pop(c.neu_id)
+    assert [n for _, n in z.leere_ordner()] == ["Leer", "Leer/Unten", "Leerer"]
+    z.ordner_zuordnen({a.neu_id: "Freizeit"})                        # Import-Ordner wird dadurch leer
+    ids = [i for i, _ in z.leere_ordner()]
+    assert set(ids) == {"f-i", "f-l", "f-m", "f-x"}
+    bw.items[b.neu_id]["folderId"] = "f-x"                          # inzwischen belegt → bleibt
+    akt = z.leere_ordner_loeschen(ids)
+    assert set(bw.ordner.values()) == {"Haus", "Haus/Garten", "Nur Papierkorb", "Leerer", "Freizeit"}
+    assert "1 übersprungen" in akt.text
+    z.rueckgaengig()                                                 # Ordner wieder da, mit neuen IDs
+    assert {"Firefox Import", "Leer", "Leer/Unten"} <= set(bw.ordner.values()) and "f-i" not in bw.ordner
+    z.rueckgaengig()                                                 # ältere Aktion kennt die neue ID
+    assert bw.ordner[bw.items[a.neu_id]["folderId"]] == "Firefox Import"
+    z.ordner_zuordnen({a.neu_id: "Neu/Unten"})
+    z.rueckgaengig()                                                 # auch der neue Elternordner verschwindet
+    assert not {"Neu", "Neu/Unten"} & set(bw.ordner.values())
+
+
+def test_bitwarden_leere_ordner_elternordner_und_kaputte_antwort(monkeypatch):
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    bw.ordner = {"f-l": "Leer", "f-m": "Leer/Unten"}
+    with pytest.raises(BwFehler):
+        z.leere_ordner_loeschen(["f-l"])                             # Unterordner nicht mit ausgewählt
+    assert len(bw.ordner) == 2 and z.letzte is None
+    echt = bw._anfrage
+    monkeypatch.setattr(bw, "_anfrage", lambda m, p, *r, **k: {} if p == "/list/object/items" else echt(m, p, *r, **k))
+    with pytest.raises(BwFehler):
+        z.leere_ordner()
+
+
+def test_keepass_leere_ordner(kdbx):
+    c, a_id, b_id = kdbx
+    z = schreiben.ziel_fuer(c)
+    z.ordner_zuordnen({a_id: "Import/Alt", b_id: "Haus"})
+    assert z.leere_ordner() == []
+    import uuid
+
+    def arbeit(kp):
+        kp.move_entry(kp.find_entries(uuid=uuid.UUID(a_id), first=True), kp.root_group)
+        kp.add_group(kp.root_group, "Mit Notiz", notes="wichtig")
+        return schreiben.Aktion("ordner", "x")
+    z._ausfuehren(arbeit)
+    leer = z.leere_ordner()
+    assert [n for _, n in leer] == ["Import", "Import/Alt"]
+    # Papierkorb-Eintrag, der aus „Import/Alt“ stammt, hält den Ordner
+    import base64
+    kp = _neu_oeffnen(c)
+    e = kp.find_entries(uuid=uuid.UUID(b_id), first=True)
+    kp.trash_entry(e)
+    from lxml import etree
+    for alt in e._element.findall("PreviousParentGroup"):
+        e._element.remove(alt)
+    etree.SubElement(e._element, "PreviousParentGroup").text = base64.b64encode(uuid.UUID(leer[1][0]).bytes).decode()
+    assert "Import/Alt" not in [n for _, n in schreiben._leere(*z._ordner_lesen(kp)[:2])]
+    z.leere_ordner_loeschen([i for i, _ in leer])
+    assert {g.name for g in _neu_oeffnen(c).root_group.subgroups} == {"Haus", "Mit Notiz"}
+    assert len(c.eintraege()) == 2
+    z.rueckgaengig()
+    assert [n for _, n in z.leere_ordner()] == ["Import", "Import/Alt"]
+
+
+def test_bitwarden_leere_ordner_archiv_doppelte_namen_und_verlorene_antwort(monkeypatch):
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    bw.ordner = {"f-1": "Import", "f-2": "Import", "f-3": "Archiv", "f-4": "Leer"}
+    a = z.uebernehmen(schreiben.Uebernahme("A", "max", "a-1"))
+    b = z.uebernehmen(schreiben.Uebernahme("B", "max", "b-1"))
+    bw.items[a.neu_id]["folderId"] = "f-1"
+    bw.items[b.neu_id].update(folderId="f-3", archivedDate="2026-01-01T00:00:00Z")
+    assert [i for i, _ in z.leere_ordner()] == ["f-2", "f-4"]
+    z.leere_ordner_loeschen(["f-2"])
+    z.rueckgaengig()
+    assert sorted(bw.ordner.values()) == ["Archiv", "Import", "Import", "Leer"]
+    # Löschen klappt, aber die Antwort geht verloren → steht trotzdem im Journal
+    echt = bw._anfrage
+
+    def verloren(m, p, *r, **k):
+        erg = echt(m, p, *r, **k)
+        if m == "DELETE":
+            raise BwFehler("Netz weg")
+        return erg
+    monkeypatch.setattr(bw, "_anfrage", verloren)
+    with pytest.raises(BwFehler):
+        z.leere_ordner_loeschen(["f-4"])
+    monkeypatch.setattr(bw, "_anfrage", echt)
+    assert "Leer" not in bw.ordner.values() and z.letzte.art == "ordner_leer"
+    z.rueckgaengig()
+    assert "Leer" in bw.ordner.values()
+
+
+def test_bitwarden_ordner_rueckgaengig_trotz_sync_fehler_am_ende(monkeypatch):
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    a = z.uebernehmen(schreiben.Uebernahme("A", "max", "a-1"))
+    z.ordner_zuordnen({a.neu_id: "Neu"})
+    echt = bw._anfrage
+
+    def nach_put_kein_sync(m, p, *r, **k):
+        if m == "PUT":
+            bw.sync_fehler = True
+        return echt(m, p, *r, **k)
+    monkeypatch.setattr(bw, "_anfrage", nach_put_kein_sync)
+    z.rueckgaengig()
+    bw.sync_fehler = False
+    assert not bw.items[a.neu_id].get("folderId") and z.letzte is a
+    z.rueckgaengig()                                                 # ältere Aktion bleibt rücknehmbar
+    assert a.neu_id in bw.papierkorb
+
+
+def test_bitwarden_zusammenfuehren_mit_ordnerwahl(monkeypatch):
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    bw.ordner = {"f-i": "Firefox Import"}
+    a = z.uebernehmen(schreiben.Uebernahme("Laden", "max", "l-1", ["https://laden.example"]))
+    b = z.uebernehmen(schreiben.Uebernahme("www.Laden", "max", "l-1", ["https://laden.example/x"]))
+    bw.items[a.neu_id]["folderId"] = "f-i"
+    v = z.zusammenfuehren_pruefen(a.neu_id, [b.neu_id])
+    assert v.ordner == [(a.neu_id, "f-i", "Firefox Import"), (b.neu_id, "", "")]
+    z.zusammenfuehren(a.neu_id, [b.neu_id], {"ordner_text": "Einkaufen/Solar"})
+    assert bw.ordner[bw.items[a.neu_id]["folderId"]] == "Einkaufen/Solar" and "Einkaufen" in bw.ordner.values()
+    z.rueckgaengig()                                          # Eintrag zurück, neue leere Ordner wieder weg
+    assert bw.items[a.neu_id]["folderId"] == "f-i" and b.neu_id in bw.items
+    assert set(bw.ordner.values()) == {"Firefox Import"}
+    # Schreiben scheitert → der gerade angelegte Ordner bleibt nicht liegen
+    echt = bw._anfrage
+
+    def put_kaputt(m, p, *r, **k):
+        if m == "PUT":
+            raise BwFehler("Netz weg")
+        return echt(m, p, *r, **k)
+    monkeypatch.setattr(bw, "_anfrage", put_kaputt)
+    with pytest.raises(BwFehler):
+        z.zusammenfuehren(a.neu_id, [b.neu_id], {"ordner_text": "Neu"})
+    monkeypatch.setattr(bw, "_anfrage", echt)
+    assert set(bw.ordner.values()) == {"Firefox Import"} and b.neu_id in bw.items
+    z.zusammenfuehren(a.neu_id, [b.neu_id], {"ordner_text": ""})
+    assert not bw.items[a.neu_id]["folderId"]
+
+
+def test_keepass_zusammenfuehren_mit_ordnerwahl(kdbx):
+    c, a_id, b_id = kdbx
+    z = schreiben.ziel_fuer(c)
+    z.zusammenfuehren(a_id, [b_id], {"ordner_text": "Einkaufen/Solar"})
+    assert [i["_ordner"] for i in c.eintraege()] == ["Einkaufen/Solar"]
+    z.rueckgaengig()
+    assert [i["_ordner"] for i in c.eintraege()] == ["", ""]
+
+
+def test_vorhandener_ordner_mit_schraegstrich_wird_genommen(kdbx):
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    bw.ordner = {"f-o": "Banken / Online"}
+    a = z.uebernehmen(schreiben.Uebernahme("A", "max", "a-1"))
+    z.ordner_zuordnen({a.neu_id: "Banken / Online"})
+    assert bw.items[a.neu_id]["folderId"] == "f-o" and len(bw.ordner) == 1
+    c, a_id, b_id = kdbx
+    k = schreiben.ziel_fuer(c)
+
+    def arbeit(kp):
+        kp.add_group(kp.root_group, "TV/Radio")
+        return schreiben.Aktion("ordner", "x")
+    k._ausfuehren(arbeit)
+    k.ordner_zuordnen({a_id: "TV/Radio", b_id: "Haus"})
+    assert sorted(g.name for g in _neu_oeffnen(c).root_group.subgroups) == ["Haus", "TV/Radio"]

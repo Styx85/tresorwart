@@ -17,7 +17,7 @@ from tresorwart.autosperre import AutoSperre
 from pathlib import Path
 
 from tresorwart.bwclient import BwClient, BwCodeNoetig, BwFehler, BwFehlt, falsches_passwort
-from tresorwart import abgleich, fremdquellen, keepass, lokaler_tresor
+from tresorwart import abgleich, fremdquellen, keepass, lokaler_tresor, ordner
 from tresorwart.einstellungen import (ANBIETER, ANMELDEWEG_METHODE, ANMELDEWEGE, ART_BITWARDEN, ART_FIREFOX, ART_KEEPASS,
                                       ART_SCHLUESSELBUND, ARTEN_LOKAL, Profil, alle_profile,
                                       neuer_name, server_name, zuletzt_merken)
@@ -96,6 +96,7 @@ class Fenster(Adw.ApplicationWindow):
         self.verz = Verzeichnis()
         self.staerke_fn, self.zxcvbn_da = staerke.bewerter()
         self._staerke_cache: dict[str, int] = {}
+        self._ohne_koepfe = False
         self.eintraege: list[Eintrag] = []
         self._seiten = pruefung.seiten_anzahl([])
         self._dubl_gruppen: list = []             # Konto-Gruppen doppelter Einträge (jüngster zuerst)
@@ -1105,6 +1106,8 @@ class Fenster(Adw.ApplicationWindow):
         self.autosperre.anhalten()
         self.ablage.leeren()
         self.eintraege = []
+        self.abgleich._ordner_cache = None          # keine Einträge nach dem Sperren im Speicher halten
+        self._dubl_gruppen, self._gruppe_von, self._rang, self._seiten = [], {}, {}, {}
         self.lecks = None
         self._staerke_cache.clear()
         self.hibp.leeren()
@@ -1187,18 +1190,22 @@ class Fenster(Adw.ApplicationWindow):
         self._dubl_gruppen = abgleich.dubletten_gruppen(self.eintraege)
         self._gruppe_von = {e.id: (i, g) for i, g in enumerate(self._dubl_gruppen) for e in g}
         self._rang_berechnen()
-        if set(self._zeilen) != {e.id for e in self.eintraege}:
+        ids = {e.id for e in self.eintraege}
+        weg = [i for i in self._zeilen if i not in ids]
+        if len(weg) > len(self._zeilen) // 2:
             self._zeilen.clear()
             self.liste.remove_all()
-            for e in self.eintraege:
+        else:                                  # nur Einzelne weg (z. B. nach dem Zusammenführen)
+            for i in weg:
+                self.liste.remove(self._zeilen.pop(i))
+        for e in self.eintraege:
+            if e.id not in self._zeilen:
                 z = self._zeile_bauen(e)
                 self._zeilen[e.id] = z
                 self.liste.append(z)
         for e in self.eintraege:
             self._zeile_setzen(self._zeilen[e.id], e)
-        self.liste.invalidate_sort()
-        self.liste.invalidate_filter()
-        self.liste.invalidate_headers()
+        self._liste_ordnen()
         gewaehlt = self._zeilen.get(self.ausgewaehlt) if self.ausgewaehlt else None
         if gewaehlt is not None:
             if self.liste.get_selected_row() is not gewaehlt:
@@ -1211,6 +1218,17 @@ class Fenster(Adw.ApplicationWindow):
             else:
                 self._uebersicht_zeigen()
         self._fuss_aktualisieren()
+
+    def _liste_ordnen(self):
+        """Neu sortieren und filtern. GTK baut dabei jedes Mal alle Zwischenüberschriften neu – hier nur
+        einmal am Ende. EN: re-sort and re-filter; GTK rebuilds all headers each time, do it once at the end."""
+        self._ohne_koepfe = True
+        try:
+            self.liste.invalidate_sort()
+            self.liste.invalidate_filter()
+        finally:
+            self._ohne_koepfe = False
+        self.liste.invalidate_headers()
 
     def _dubletten_ansicht(self) -> bool:
         return self.filter.get_selected() < len(FILTER) and FILTER[self.filter.get_selected()][0] == "dublette"
@@ -1229,9 +1247,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def _filter_geaendert(self):
         self._rang_berechnen()
-        self.liste.invalidate_sort()
-        self.liste.invalidate_filter()
-        self.liste.invalidate_headers()
+        self._liste_ordnen()
 
     def _sortieren(self, a, b) -> int:
         return self._rang.get(a.eintrag.id, 0) - self._rang.get(b.eintrag.id, 0)
@@ -1251,6 +1267,8 @@ class Fenster(Adw.ApplicationWindow):
 
     def _kopfzeile(self, zeile, davor):
         """Zwischenüberschrift, wenn die Gruppe wechselt (Seite, Anfangsbuchstabe, Alter …)."""
+        if self._ohne_koepfe:
+            return
         if self._dubletten_ansicht():
             self._dubletten_kopf(zeile, davor)
             return
@@ -1388,6 +1406,8 @@ class Fenster(Adw.ApplicationWindow):
         seite.add(d)
         if self._dubl_gruppen:
             seite.add(self._dubletten_gruppe())
+        if self.eintraege and (self.demo or self.profil.art in (ART_BITWARDEN, ART_KEEPASS)):
+            seite.add(self._ordner_gruppe())
         seite.add(self._andere_speicher_gruppe())
         if not self.eintraege:
             leer = Adw.PreferencesGroup(description=self.leck_status or tr("Keine Einträge"))
@@ -1434,6 +1454,41 @@ class Fenster(Adw.ApplicationWindow):
         r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
         r.connect("activated", lambda *_: self._filter_setzen("dublette"))
         g.add(r)
+        return g
+
+    def _ordner_gruppe(self) -> Adw.PreferencesGroup:
+        """Ordner aufräumen: Vorschläge für Einträge ohne (oder nur mit Import-)Ordner, Regeln bearbeiten.
+        EN: tidy folders: suggestions for entries without a folder (or only an import folder), edit rules."""
+        g = Adw.PreferencesGroup(title=tr("Ordner aufräumen"))
+        regeln, vor = self.abgleich.ordner_stand()
+        ohne = sum(1 for e in self.eintraege if ordner.ohne_ordner(e) and not e.geteilt)
+        darf = self.abgleich.darf_schreiben and self.profil.art in (ART_BITWARDEN, ART_KEEPASS)
+        r = Adw.ActionRow(
+            title=ntr("{n} Eintrag ohne Ordner", "{n} Einträge ohne Ordner", ohne).format(n=zahl(ohne)),
+            subtitle=(ntr("{n} mit Vorschlag – Import-Ordner zählen als „ohne Ordner“",
+                          "{n} mit Vorschlag – Import-Ordner zählen als „ohne Ordner“", len(vor))
+                      .format(n=zahl(len(vor)))) if darf or self.demo else
+            tr("Zum Einsortieren diesen Tresor unter „Andere Speicher“ als Haupttresor festlegen"))
+        if vor:
+            k = Gtk.Button(label=tr("Vorschläge …"), valign=Gtk.Align.CENTER)
+            k.connect("clicked", lambda *_: self.abgleich.ordner_vorschlaege_zeigen())
+            r.add_suffix(k)
+        g.add(r)
+        r = Adw.ActionRow(title=tr("Ordner-Regeln"),
+                          subtitle=ntr("{n} Regel – eigene Ordner und Standorte fürs Heimnetz",
+                                       "{n} Regeln – eigene Ordner und Standorte fürs Heimnetz",
+                                       len(regeln)).format(n=len(regeln)))
+        k = Gtk.Button(label=tr("Bearbeiten …"), valign=Gtk.Align.CENTER)
+        k.connect("clicked", lambda *_: self.abgleich.ordner_regeln_bearbeiten())
+        r.add_suffix(k)
+        g.add(r)
+        if darf:
+            r = Adw.ActionRow(title=tr("Leere Ordner"),
+                              subtitle=tr("Ordner ohne Einträge suchen und löschen, z. B. übrige Import-Ordner"))
+            k = Gtk.Button(label=tr("Suchen …"), valign=Gtk.Align.CENTER)
+            k.connect("clicked", lambda *_: self.abgleich.leere_ordner_zeigen())
+            r.add_suffix(k)
+            g.add(r)
         return g
 
     def _andere_speicher_gruppe(self) -> Adw.PreferencesGroup:

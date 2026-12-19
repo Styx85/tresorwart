@@ -11,9 +11,11 @@ tresorwart/fenster.py
 tresorwart/firefox_leser.py
 tresorwart/fremdquellen.py
 tresorwart/hibp.py
+tresorwart/i18n.py
 tresorwart/keepass.py
 tresorwart/lokaler_tresor.py
 tresorwart/modell.py
+tresorwart/ordner.py
 tresorwart/passwort.py
 tresorwart/pruefung.py
 tresorwart/schreiben.py
@@ -21,4 +23,3 @@ tresorwart/staerke.py
 tresorwart/verzeichnis.py
 tresorwart/wichtigkeit.py
 tresorwart/zwischenablage.py
-tresorwart/i18n.py

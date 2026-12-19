@@ -46,6 +46,7 @@ class Eintrag:
     hat_felder: bool = False      # eigene Felder vorhanden
     hat_anhang: bool = False
     dubletten: list = field(default_factory=list)   # abgleich.Dublette, in denen der Eintrag steckt (von pruefung)
+    ordner: str = ""             # Ordner (Bitwarden) bzw. Gruppenpfad (KeePass), „/“ getrennt
 
     @cached_property
     def hosts(self) -> list[str]:
@@ -122,6 +123,7 @@ def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
     pw = None  # noqa: F841 – Referenz sofort aufgeben
     return Eintrag(
         id=item.get("id") or "",
+        ordner=str(item.get("_ordner") or ""),
         name=name,
         benutzer=benutzer,
         uris=uris,

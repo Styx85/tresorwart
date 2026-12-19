@@ -11,9 +11,9 @@ from __future__ import annotations
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from tresorwart import abgleich, bereinigen, fremdquellen, modell, pruefung, schreiben
+from tresorwart import abgleich, bereinigen, fremdquellen, modell, ordner, pruefung, schreiben
 from tresorwart.zeilen import textzeile, toast_text
-from tresorwart.i18n import ntr, tr
+from tresorwart.i18n import ntr, tr, zahl as zahl_text
 from tresorwart.einstellungen import (ART_BITWARDEN, ART_KEEPASS, ARTEN_LOKAL, ARTEN_SCHREIBBAR, UMGANG_LOESCHEN, UMGANG_MARKIEREN, UMGANG_STEHEN,
                                       UMGANG_TEXT, Allgemein, Profil)
 from tresorwart.modell import GELB, GRAU, GRUEN, ROT
@@ -684,6 +684,8 @@ class AbgleichSeite:
                                   ntr("{n} geändert, dann abgebrochen", "{n} geändert, dann abgebrochen", n).format(n=n),
                                   gesamt=n)
                 self._neu_einlesen(gen)
+            else:
+                self.f.liste.invalidate_headers()      # „Zusammenführen …“ wieder anklickbar
             if isinstance(e, fremdquellen.HauptpasswortNoetig):
                 if getattr(e, "quelle", None):
                     self.mit_hp.add(e.quelle)
@@ -1151,6 +1153,11 @@ class AbgleichSeite:
         spalte_von = {sid: j for j, (sid, _n, _u) in enumerate(v.spalten)}
         editoren: dict[str, object] = {}          # name/benutzer: Gtk.Entry, notizen: Gtk.TextBuffer
         adress_haken: list[tuple[Gtk.CheckButton, str]] = []
+        regeln = self.ordner_stand()[0]
+        ordner_opt, ordner_vor, ist_vorschlag = ordner.ergebnis_wahl(
+            v.ordner, [behalten, *weg], regeln, ordner.ziele(self.f.eintraege, regeln))
+        ordner_dd = Gtk.DropDown(model=Gtk.StringList.new([o[0] or tr("ohne Ordner") for o in ordner_opt]),
+                                 selected=ordner_vor, valign=Gtk.Align.START)
 
         def erster_wert(key):
             return next((t for t in v.texte.get(key, []) if t), "")
@@ -1191,7 +1198,10 @@ class AbgleichSeite:
                     liste.append((alle_cb, "alle"))
                     alle_cb.set_active(True)
                 else:
-                    (next((cb for cb, i in liste if i == behalten.id), None) or liste[0][0]).set_active(True)
+                    start_id = behalten.id
+                    if z.schluessel == "ordner" and ordner_opt[ordner_vor][1] == "eintrag":
+                        start_id = ordner_opt[ordner_vor][2]       # echter Ordner geht vor Import-Ordner
+                    (next((cb for cb, i in liste if i == start_id), None) or liste[0][0]).set_active(True)
                 knoepfe[z.schluessel] = liste
             # Ergebnis-Spalte – EN: result column
             if z.schluessel in ("name", "benutzer", "notizen"):
@@ -1224,9 +1234,34 @@ class AbgleichSeite:
                     box.append(h)
                     adress_haken.append((h, u))
                 grid.attach(box, n + 1, zeile_nr, 1, 1)
+            elif z.schluessel == "ordner":
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                box.append(ordner_dd)
+                if ist_vorschlag:
+                    hinweis_o = lab(tr("Vorschlag nach den Ordner-Regeln"), ["caption", "dim-label"])
+                    box.append(hinweis_o)
+                    ordner_dd.connect("notify::selected", lambda dd, _p: hinweis_o.set_visible(
+                        dd.get_selected() == ordner_vor))
+                grid.attach(box, n + 1, zeile_nr, 1, 1)
+                roh_von = {i: roh for i, roh, _n in v.ordner}
+                for cb, i in knoepfe.get("ordner", []):
+                    def ordner_um(knopf, i=i):
+                        if knopf.get_active():
+                            ordner_dd.set_selected(next(k for k, o in enumerate(ordner_opt)
+                                                        if o[1] == "eintrag" and roh_von[o[2]] == roh_von[i]))
+                    cb.connect("toggled", ordner_um)
+
+                def knoepfe_um(*_a, roh_von=roh_von):
+                    """Links nur markieren, was rechts gilt. EN: mark on the left only what applies on the right."""
+                    k = ordner_dd.get_selected()
+                    o = ordner_opt[k] if k < len(ordner_opt) else ("", "pfad", "")
+                    for cb, i in knoepfe.get("ordner", []):
+                        cb.set_active(o[1] == "eintrag" and roh_von[o[2]] == roh_von[i])
+                ordner_dd.connect("notify::selected", knoepfe_um)
+                knoepfe_um()
             zeile_nr += 1
-        hinweis = tr("Fett = Werte unterscheiden sich: bitte wählen, was gelten soll. Name, Benutzer und Notizen "
-                     "lassen sich rechts unter „Ergebnis“ noch ändern, Adressen ohne Haken fallen weg. Alles andere "
+        hinweis = tr("Fett = Werte unterscheiden sich: bitte wählen, was gelten soll. Name, Benutzer, Notizen "
+                     "und Ordner lassen sich rechts unter „Ergebnis“ noch ändern, Adressen ohne Haken fallen weg. Alles andere "
                      "wird vereint: Felder kommen dazu, Leeres wird aufgefüllt. Nicht gewählte Passwörter, "
                      "Einmalcodes und verborgene Felder bleiben als verborgenes Feld „… (Dublette)“ erhalten. "
                      "Gleicher Buchstabe = gleiches Passwort.")
@@ -1257,6 +1292,10 @@ class AbgleichSeite:
                 else:
                     wahl[f"{key}_text"] = ed.get_text(ed.get_start_iter(), ed.get_end_iter(), False)
                     ed.set_text("")
+            if ordner_dd.get_selected() < len(ordner_opt):     # rechts gewählt gilt – EN: the result column wins
+                _n, art, wert = ordner_opt[ordner_dd.get_selected()]
+                wahl.pop("ordner", None)
+                wahl["ordner" if art == "eintrag" else "ordner_text"] = wert
             if adress_haken:
                 wahl["adressen_weg"] = tuple(u for h, u in adress_haken if not h.get_active())
             dlg.close()
@@ -1282,6 +1321,262 @@ class AbgleichSeite:
         abbr.connect("clicked", lambda *_: dlg.close())
         dlg.set_default_widget(los_k)
         dlg.present(self.f)
+
+    # ------------------------------------------------------------------ Ordner
+    def _dialog(self, titel: str, inhalt: Gtk.Widget, knopf: Gtk.Button | None, breite=760, hoehe=680):
+        abbr = Gtk.Button(label=tr("Abbrechen"))
+        leiste = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_top=6, margin_bottom=12, margin_end=18)
+        leiste.append(abbr)
+        if knopf is not None:
+            leiste.append(knopf)
+        tv = Adw.ToolbarView(content=inhalt)
+        tv.add_top_bar(Adw.HeaderBar())
+        tv.add_bottom_bar(leiste)
+        dlg = Adw.Dialog(title=titel, child=tv, content_width=breite, content_height=hoehe)
+        abbr.connect("clicked", lambda *_: dlg.close())
+        return dlg
+
+    def ordner_stand(self):
+        """(Regeln, Vorschläge), zwischengespeichert bis sich Einträge oder Regeln ändern.
+        EN: (rules, suggestions), cached until entries or rules change."""
+        import json
+        schluessel = json.dumps(self.allgemein.ordner_regeln, sort_keys=True)
+        c = getattr(self, "_ordner_cache", None)
+        # Liste per „is“ vergleichen (id() kann nach Sperren wiederverwendet werden) – EN: compare by identity
+        if c is None or c[0] is not self.f.eintraege or c[1] != schluessel:
+            regeln = ordner.regeln_aus(self.allgemein.ordner_regeln)
+            self._ordner_cache = (self.f.eintraege, schluessel, regeln, ordner.vorschlaege(self.f.eintraege, regeln))
+        return self._ordner_cache[2], self._ordner_cache[3]
+
+    def ordner_vorschlaege_zeigen(self):
+        """Vorschläge je Ordner gruppiert; abhaken, Ziel ändern, gesammelt übernehmen.
+        EN: suggestions grouped by folder; tick, change target, apply together."""
+        regeln, vor = self.ordner_stand()
+        if not vor:
+            self.f._toast(tr("Keine Vorschläge"))
+            return
+        es = {e.id: e for e in self.f.eintraege}
+        ziele = ordner.ziele(self.f.eintraege, regeln)
+        modell_ziele = Gtk.StringList.new(ziele)
+        seite = Adw.PreferencesPage()
+        auswahl: list[tuple[Gtk.CheckButton, Gtk.DropDown, str]] = []
+        los_k = Gtk.Button(css_classes=["suggested-action"])
+
+        def zaehlen(*_a):
+            k = sum(1 for cb, _d, _i in auswahl if cb.get_active())
+            los_k.set_label(ntr("{n} Eintrag einsortieren", "{n} Einträge einsortieren", k).format(n=zahl_text(k)))
+            los_k.set_sensitive(k > 0 and self.darf_schreiben and not self.schreibt)
+
+        kopf = Adw.PreferencesGroup(description=GLib.markup_escape_text(tr(
+            "Vorschläge für Einträge ohne Ordner (Import-Ordner zählen mit). Haken weg = bleibt, wo er ist; "
+            "rechts lässt sich ein anderer Ordner wählen. Fehlende Ordner werden angelegt. Die Regeln dafür "
+            "lassen sich unter „Ordner-Regeln“ anpassen.")))
+        seite.add(kopf)
+        je_ordner: dict[str, list] = {}
+        for i, o in vor.items():
+            if i in es:
+                je_ordner.setdefault(o, []).append(es[i])
+        for o in [z for z in ziele if z in je_ordner]:
+            liste = sorted(je_ordner[o], key=lambda e: (e.name.lower(), e.benutzer.lower()))
+            g = Adw.PreferencesGroup()
+            g.set_title(GLib.markup_escape_text(f"{o} ({len(liste)})"))   # Gruppentitel ist Markup
+            alle = Gtk.Button(label=tr("alle abwählen"), css_classes=["flat"], valign=Gtk.Align.CENTER)
+            g.set_header_suffix(alle)
+            haken = []
+            for e in liste:
+                cb = Gtk.CheckButton(active=True, valign=Gtk.Align.CENTER)
+                dd = Gtk.DropDown(model=modell_ziele, selected=ziele.index(o), valign=Gtk.Align.CENTER)
+                unter = " · ".join(x for x in (e.benutzer, (e.hosts or [""])[0], e.ordner) if x)
+                r = textzeile(Adw.ActionRow, title=e.name or "–", subtitle=unter, activatable_widget=cb)
+                r.add_prefix(cb)
+                r.add_suffix(dd)
+                g.add(r)
+                cb.connect("toggled", zaehlen)
+                auswahl.append((cb, dd, e.id))
+                haken.append(cb)
+
+            def umschalten(knopf, haken=haken):
+                an = knopf.get_label() == tr("alle auswählen")
+                for cb in haken:
+                    cb.set_active(an)
+                knopf.set_label(tr("alle abwählen") if an else tr("alle auswählen"))
+            alle.connect("clicked", umschalten)
+            seite.add(g)
+        zaehlen()
+        dlg = self._dialog(tr("Ordner einsortieren"), seite, los_k)
+        gen = self._gen
+
+        def los(*_a):
+            zuordnung = {i: ziele[dd.get_selected()] for cb, dd, i in auswahl
+                         if cb.get_active() and dd.get_selected() < len(ziele)}
+            dlg.close()
+            if not zuordnung or not self._gueltig(gen):
+                return
+            if self.schreibt:
+                self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal"))
+                return
+            ziel = self._ziel()
+
+            def arbeit(abbruch):
+                return [ziel.ordner_zuordnen(zuordnung, pruefen=abbruch.pruefen)]
+            self._ausfuehren(ziel, arbeit, lambda _a: None, lambda _t: None)
+        los_k.connect("clicked", los)
+        dlg.present(self.f)
+
+    def leere_ordner_zeigen(self):
+        """Leere Ordner frisch lesen, anzeigen, angehakte löschen (beim Löschen wird noch einmal geprüft).
+        EN: read empty folders fresh, show them, delete ticked ones (re-checked when deleting)."""
+        if self.schreibt or not self.darf_schreiben:
+            self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal") if self.schreibt else
+                          tr("Zum Aufräumen diesen Tresor unter „Andere Speicher“ als Haupttresor festlegen"))
+            return
+        if getattr(self, "_leere_suche", None) == self._gen:
+            return                                     # Doppelklick: Suche läuft schon
+        gen = self._leere_suche = self._gen
+        ziel = self._ziel()
+
+        def da(leer):
+            self._leere_suche = None
+            if not self._gueltig(gen):
+                return
+            if leer:
+                self._leere_ordner_dialog(ziel, leer, gen)
+            else:
+                self.f._toast(tr("Keine leeren Ordner"))
+
+        def fehler(e):
+            self._leere_suche = None
+            if self._gueltig(gen):
+                self.f._toast(str(e) if isinstance(e, schreiben.BwFehler) else tr("Ordner lesen fehlgeschlagen"))
+        self.f._bw(ziel.leere_ordner, da, fehler)
+
+    def _leere_ordner_dialog(self, ziel, leer: list[tuple[str, str]], gen):
+        seite = Adw.PreferencesPage()
+        text = tr("In diesen Ordnern liegt kein Eintrag. Haken weg = Ordner bleibt. "
+                  "Ein Ordner mit Unterordnern verschwindet nur, wenn diese auch gelöscht werden.")
+        if isinstance(ziel, schreiben.Schreiber):
+            text += "\n" + tr("Einträge im Papierkorb zählen mit. Archivierte Einträge zeigt Bitwarden nur Konten, die archivieren dürfen. Wer früher "
+                              "archiviert hat und es jetzt nicht mehr darf, sollte hier vorsichtig sein.")
+        g = Adw.PreferencesGroup(description=GLib.markup_escape_text(text))
+        seite.add(g)
+        los_k = Gtk.Button(css_classes=["destructive-action"])
+        auswahl = []
+
+        def zaehlen(*_a):
+            k = sum(1 for cb, _i in auswahl if cb.get_active())
+            los_k.set_label(ntr("{n} Ordner löschen", "{n} Ordner löschen", k).format(n=zahl_text(k)))
+            los_k.set_sensitive(k > 0)
+        for i, pfad in leer:
+            cb = Gtk.CheckButton(active=True, valign=Gtk.Align.CENTER)
+            r = textzeile(Adw.ActionRow, title=pfad or "–", activatable_widget=cb)
+            r.add_prefix(cb)
+            cb.connect("toggled", zaehlen)
+            g.add(r)
+            auswahl.append((cb, i))
+        zaehlen()
+        dlg = self._dialog(tr("Leere Ordner"), seite, los_k, breite=560, hoehe=560)
+
+        def los(*_a):
+            ids = [i for cb, i in auswahl if cb.get_active()]
+            dlg.close()
+            if not ids or not self._gueltig(gen):
+                return
+            if self.schreibt:
+                self.f._toast(tr("Es läuft noch eine Änderung – bitte gleich noch einmal"))
+                return
+            self._ausfuehren(ziel, lambda abbruch: [ziel.leere_ordner_loeschen(ids, pruefen=abbruch.pruefen)],
+                             lambda _a: None, lambda _t: None)
+        los_k.connect("clicked", los)
+        dlg.present(self.f)
+
+    def ordner_regeln_bearbeiten(self):
+        """Regeln: Ordner + Erkennungsmerkmale. Standorte = eigene Regeln mit Adressbereich/Hostnamen.
+        EN: rules: folder + match patterns. Locations = own rules with address range/host names."""
+        regeln = ordner.regeln_aus(self.allgemein.ordner_regeln)
+        seite = Adw.PreferencesPage()
+        hilfe = Adw.PreferencesGroup(description=GLib.markup_escape_text(tr(
+            "Je Regel ein Ordner und Erkennungsmerkmale, mit Komma getrennt: eine Domain (sparkasse.de), "
+            "ein Adressbereich (192.168.10.0/24), ein Wort in Adresse oder Name (bank) oder @lokal für alle "
+            "Heimnetz-Adressen. Genauere Treffer gewinnen: Domain und Adressbereich vor Wort vor @lokal.\n"
+            "Standorte: eigene Regel je Standort, z. B. Ordner „Heimnetz & Geräte/Zuhause“ mit dem "
+            "Adressbereich und den Hostnamen dort. „/“ im Ordnernamen ergibt einen Unterordner.")))
+        seite.add(hilfe)
+        g = Adw.PreferencesGroup(title=tr("Regeln"))
+        neu_k = Gtk.Button(label=tr("Regel hinzufügen"), css_classes=["flat"], valign=Gtk.Align.CENTER)
+        g.set_header_suffix(neu_k)
+        seite.add(g)
+        zeilen_liste: list[tuple[Adw.ExpanderRow, Adw.EntryRow, Adw.EntryRow]] = []
+
+        def zeile(r: ordner.Regel, offen=False):
+            ex = textzeile(Adw.ExpanderRow, title=r.ordner or tr("Neue Regel"),
+                           subtitle=", ".join(r.muster[:6]) + (" …" if len(r.muster) > 6 else ""))
+            ex.set_expanded(offen)
+            name = Adw.EntryRow(use_markup=False)
+            name.set_title(tr("Ordner"))
+            name.set_text(r.ordner)
+            muster = Adw.EntryRow(use_markup=False)
+            muster.set_title(tr("Erkennung (mit Komma getrennt)"))
+            muster.set_text(", ".join(r.muster))
+            name.connect("changed", lambda w: ex.set_title(w.get_text() or tr("Neue Regel")))
+            weg = Gtk.Button(icon_name="user-trash-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                             tooltip_text=tr("Regel entfernen"))
+            ex.add_suffix(weg)
+            ex.add_row(name)
+            ex.add_row(muster)
+            g.add(ex)
+            eintrag = (ex, name, muster)
+            zeilen_liste.append(eintrag)
+
+            def entfernen(*_a):
+                g.remove(ex)
+                zeilen_liste.remove(eintrag)
+            weg.connect("clicked", entfernen)
+
+        for r in regeln:
+            zeile(r)
+        neu_k.connect("clicked", lambda *_: zeile(ordner.Regel("", []), offen=True))
+        zurueck = Adw.PreferencesGroup()
+        zk = Gtk.Button(label=tr("Grundauswahl wiederherstellen"), halign=Gtk.Align.START, css_classes=["flat"])
+        zurueck.add(zk)
+        seite.add(zurueck)
+        speichern_k = Gtk.Button(label=tr("Speichern"), css_classes=["suggested-action"])
+        dlg = self._dialog(tr("Ordner-Regeln"), seite, speichern_k)
+
+        def grundauswahl(*_a):
+            frage = Adw.AlertDialog(heading=tr("Grundauswahl wiederherstellen?"),
+                                    body=tr("Eigene Regeln und Änderungen gehen dabei verloren."))
+            frage.add_response("nein", tr("Abbrechen"))
+            frage.add_response("ja", tr("Wiederherstellen"))
+            frage.set_response_appearance("ja", Adw.ResponseAppearance.DESTRUCTIVE)
+
+            def antwort(_d, r):
+                if r == "ja":
+                    self.allgemein.ordner_regeln = []
+                    self.allgemein.speichern()
+                    dlg.close()
+                    self._ordner_geaendert()
+            frage.connect("response", antwort)
+            frage.present(dlg)
+        zk.connect("clicked", grundauswahl)
+
+        def speichern(*_a):
+            daten = []
+            for _ex, name, muster in zeilen_liste:
+                o = name.get_text().strip().strip("/")
+                m = [x.strip() for x in muster.get_text().split(",") if x.strip()]
+                if o:
+                    daten.append({"ordner": o, "muster": m})
+            # alle gelöscht = bewusst keine Regeln (leer hieße sonst „Grundauswahl“)
+            self.allgemein.ordner_regeln = daten or [{"ordner": "", "muster": []}]
+            self.allgemein.speichern()
+            dlg.close()
+            self._ordner_geaendert()
+        speichern_k.connect("clicked", speichern)
+        dlg.present(self.f)
+
+    def _ordner_geaendert(self):
+        if self.f._auf_uebersicht and self.f.ausgewaehlt is None and self.f.bw.entsperrt:
+            self.f._uebersicht_zeigen()
 
     # ------------------------------------------------------------------ Bereinigen
     def _kandidaten(self, q) -> list[tuple[abgleich.Fund, str]]:

@@ -394,6 +394,7 @@ class Allgemein:
     haupttresor: str = ""                                   # Profilname
     nebenspeicher: dict[str, dict] = field(default_factory=dict)
     ignoriert: list[str] = field(default_factory=list)      # HMAC-Prüfwerte, siehe ignorier_schluessel
+    ordner_regeln: list[dict] = field(default_factory=list)  # [{ordner, muster}], leer = Grundauswahl
     fluechtig: bool = field(default=False, repr=False, compare=False)   # Demo: nie speichern
 
     @staticmethod
@@ -413,6 +414,8 @@ class Allgemein:
             a.nebenspeicher = {}
         if not isinstance(a.ignoriert, list):
             a.ignoriert = []
+        if not isinstance(a.ordner_regeln, list):
+            a.ordner_regeln = []
         return a
 
     def speichern(self) -> None:

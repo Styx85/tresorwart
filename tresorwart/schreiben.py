@@ -11,11 +11,13 @@ geändert wurde. Gelöschte Einträge gehen in den Papierkorb, nie endgültig we
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import os
 import tempfile
 import threading
+import uuid
 from dataclasses import dataclass, field
 
 from tresorwart.bwclient import BwFehler, SchonVorhanden, VonHandNoetig  # noqa: F401 (für Aufrufer)
@@ -50,6 +52,10 @@ class Aktion:
     revision: dict[str, str] = field(default_factory=dict)          # Bitwarden: revisionDate nach dem Schreiben
     datei_vorher: bytes = field(default=b"", repr=False)            # KeePass: verschlüsselter Inhalt vorher
     datei_nachher: str = ""                                         # KeePass: SHA-256 nach dem Schreiben
+    ordner_vorher: dict[str, str | None] = field(default_factory=dict)   # Bitwarden: Eintrag → alte Ordner-ID
+    neue_ordner: list[str] = field(default_factory=list)            # Bitwarden: dabei angelegte Ordner
+    # Bitwarden: gelöschte leere Ordner (ID, Name, gab es daneben noch einen gleichnamigen?)
+    ordner_weg: list[tuple[str, str, bool]] = field(default_factory=list)
     nr: int = 0
 
 
@@ -157,6 +163,7 @@ class Vergleich:
     texte: dict[str, list[str]] = field(default_factory=dict, repr=False)   # name/benutzer/notizen je Spalte
     notizen_alle: str = field(default="", repr=False)                        # wie beim Zusammenführen vereint
     adressen_alle: list[str] = field(default_factory=list, repr=False)       # Vereinigung in Reihenfolge
+    ordner: list[tuple[str, str, str]] = field(default_factory=list)  # je Spalte: (Eintrags-ID, Ordner, Name)
 
 
 def vergleich(eintraege: list[Merkmale]) -> Vergleich:
@@ -216,8 +223,9 @@ def vergleich(eintraege: list[Merkmale]) -> Vergleich:
         verborgen = any(t == 1 for m in eintraege for fn, _w, t in m.felder if fn == n)
         werte = buchstaben(roh, "••••••") if verborgen else [kurz(w, 80) for w in roh]
         z.append(Zeile(f"feld:{n}", tr("Feld „{name}“").format(name=n), werte, f"feld:{n}" in wahl))
-    # leere Zeilen weglassen (z. B. kein Einmalcode, kein Ordner) – EN: drop empty rows
-    z = [x for x in z if any(w not in ("–", "") for w in x.werte)]
+    # leere Zeilen weglassen (z. B. kein Einmalcode); „Ordner“ bleibt immer, dort lässt sich einer wählen
+    # EN: drop empty rows; keep "folder", one can be chosen there
+    z = [x for x in z if x.schluessel == "ordner" or any(w not in ("–", "") for w in x.werte)]
     spalten = [(m.id, m.name or "–", tr("geändert {datum}").format(datum=m.geaendert) if m.geaendert else "")
                for m in eintraege]
     notizen: list[str] = []
@@ -228,7 +236,8 @@ def vergleich(eintraege: list[Merkmale]) -> Vergleich:
     texte = {"name": [m.name for m in eintraege], "benutzer": [m.benutzer for m in eintraege],
              "notizen": [m.notizen or "" for m in eintraege]}
     alle_adressen = list(dict.fromkeys(u for m in eintraege for u in m.adressen))
-    return Vergleich(spalten, z, k, texte, "\n\n".join(notizen), alle_adressen)
+    return Vergleich(spalten, z, k, texte, "\n\n".join(notizen), alle_adressen,
+                     [(m.id, m.ordner, m.ordner_name) for m in eintraege])
 
 
 def _vergessen(d) -> None:
@@ -357,6 +366,23 @@ class Ziel:
     def zusammenfuehren_pruefen(self, behalten_id: str, weg_ids: list[str]) -> Vergleich:
         raise NotImplementedError
 
+    def ordner_zuordnen(self, zuordnung: dict[str, str], pruefen=None) -> Aktion:
+        """Einträge in Ordner verschieben (Pfad mit „/“, fehlende Ordner werden angelegt).
+        pruefen(): wird zwischen den Einträgen aufgerufen (Abbruch).
+        EN: move entries into folders ("/" path; missing folders are created)."""
+        raise BwFehler(tr("Ordner gibt es nur bei Bitwarden und KeePass"))
+
+    def leere_ordner(self) -> list[tuple[str, str]]:
+        """(ID, Pfad) aller leeren Ordner, frisch gelesen. Leer = keine Einträge (auch nicht im Papierkorb)
+        und höchstens Unterordner, die selbst leer sind.
+        EN: freshly read empty folders: no entries (nor trashed ones), only empty subfolders."""
+        raise BwFehler(tr("Ordner gibt es nur bei Bitwarden und KeePass"))
+
+    def leere_ordner_loeschen(self, ids: list[str], pruefen=None) -> Aktion:
+        """Löscht die angegebenen Ordner, aber nur die, die jetzt noch leer sind.
+        EN: deletes the given folders, but only those still empty right now."""
+        raise BwFehler(tr("Ordner gibt es nur bei Bitwarden und KeePass"))
+
     def zusammenfuehren(self, behalten_id: str, weg_ids: list[str], wahl: dict[str, str] | None = None,
                         nur_ohne_konflikt: bool = False) -> Aktion:
         raise NotImplementedError
@@ -370,6 +396,23 @@ def ziel_fuer(client) -> Ziel:
     if isinstance(client, LokalClient):
         return LokalZiel(client)
     return Schreiber(client)
+
+
+def _leere(pfade: dict[str, str], belegt: set[str]) -> list[tuple[str, str]]:
+    """Leere Ordner aus ID → Pfad und den direkt belegten IDs; ein Elternordner ist nur leer, wenn es
+    alle Unterordner auch sind. EN: a parent is empty only if all its subfolders are."""
+    voll = [pfade[i] for i in belegt if i in pfade]
+    return sorted(((i, n) for i, n in pfade.items()
+                   if i not in belegt and not any(v.startswith(n + "/") for v in voll)),
+                  key=lambda x: x[1].casefold())
+
+
+def _leer_text(n: int, uebersprungen: int) -> str:
+    text = ntr("{n} leerer Ordner gelöscht", "{n} leere Ordner gelöscht", n).format(n=n)
+    if uebersprungen:
+        text += " · " + ntr("{n} übersprungen (nicht mehr leer)", "{n} übersprungen (nicht mehr leer)",
+                            uebersprungen).format(n=uebersprungen)
+    return text
 
 
 # ============================================================================ Bitwarden
@@ -396,13 +439,16 @@ class Schreiber(Ziel):
             self.bw._anfrage("POST", "/sync", zeit=60)
             self._sync_noetig = False
 
-    def _schreiben(self, methode: str, pfad: str, koerper: dict | None = None) -> dict:
+    def _schreiben(self, methode: str, pfad: str, koerper: dict | None = None, sync: bool = True) -> dict:
         try:
             r = self.bw._anfrage(methode, pfad, koerper)
         except BwFehler as e:
             if any(t in str(e).lower() for t in _VERALTET):
                 raise BwFehler(tr("Eintrag wurde inzwischen anderswo geändert – nichts verändert")) from e
             raise
+        if not sync:
+            self._sync_noetig = True
+            return r if isinstance(r, dict) else {}
         try:
             self.bw._anfrage("POST", "/sync", zeit=60)
         except Exception:  # noqa: BLE001 – Schreiben war erfolgreich
@@ -656,28 +702,256 @@ class Schreiber(Ziel):
         if isinstance(w.get("adressen_weg"), (list, tuple)):
             weg = set(w["adressen_weg"])                      # nur ausdrücklich abgewählte entfernen
             login["uris"] = [u for u in login["uris"] if u.get("uri") not in weg]
+        neue_ordner: list[str] = []
         try:
-            r = self._schreiben("PUT", f"/object/item/{behalten_id}", haupt)
+            try:
+                if isinstance(w.get("ordner_text"), str):          # im Dialog gewählter Pfad, leer = ohne Ordner
+                    if w["ordner_text"].strip("/ "):
+                        liste = self.bw._anfrage("GET", "/list/object/folders").get("data")
+                        if not isinstance(liste, list):
+                            raise BwFehler(tr("Unerwartete Antwort von bw"))
+                        namen = [(f.get("name") or "", f["id"]) for f in liste if isinstance(f, dict) and f.get("id")]
+                        haupt["folderId"] = self._ordner_finden(
+                            w["ordner_text"], {n.casefold(): i for n, i in namen}, {n.casefold(): n for n, _ in namen},
+                            neue_ordner)
+                    else:
+                        haupt["folderId"] = None
+                r = self._schreiben("PUT", f"/object/item/{behalten_id}", haupt)
+            except BaseException:
+                for v in vorher:
+                    v.clear()
+                raise
+            finally:
+                for d in alle:
+                    _vergessen(d)
+                felder.clear()
+                gesehen.clear()
         except BaseException:
-            for v in vorher:
-                v.clear()
+            self._neue_ordner_loeschen(neue_ordner)     # erst nachdem oben alles Geheime verworfen ist
             raise
-        finally:
-            for d in alle:
-                _vergessen(d)
-            felder.clear()
-            gesehen.clear()
         rev = r.get("revisionDate")
         _vergessen(r)
         # ab hier hat sich der Tresor verändert: sofort ins Journal, auch wenn das Löschen scheitert
         n = len(weg_ids)
         text = ntr("„{name}“ mit {n} Dublette zusammengeführt", "„{name}“ mit {n} Dublette(n) zusammengeführt",
                    n).format(name=haupt.get("name"), n=n)
-        a = self._merken(Aktion("zusammengefuehrt", text, vorher=vorher, revision={behalten_id: rev}))
+        a = self._merken(Aktion("zusammengefuehrt", text, vorher=vorher, revision={behalten_id: rev},
+                                neue_ordner=neue_ordner))
         for i in weg_ids:
             self._schreiben("DELETE", f"/object/item/{i}")
             a.geloescht.append(i)
         return a
+
+    def _ordner_finden(self, pfad: str, ids: dict[str, str], echt: dict[str, str], neue: list[str],
+                       vorher=lambda: None) -> str:
+        """Ordner-ID zum Pfad; Fehlendes wird angelegt und in `neue` vermerkt. ids/echt: Name in
+        Kleinschreibung → ID bzw. echte Schreibweise. vorher(): vor dem ersten Anlegen.
+        EN: folder ID for a path; missing folders are created and noted in `neue`."""
+        if pfad.casefold() in ids:                  # gibt es genau so (auch „Banken / Online“)
+            return ids[pfad.casefold()]
+        # Bitwarden zeigt „A/B“ nur unter „A“ an, wenn es „A“ auch gibt
+        # EN: Bitwarden nests "A/B" under "A" only if "A" exists too
+        teile = [t.strip() for t in pfad.split("/") if t.strip()]
+        for k in range(1, len(teile) + 1):
+            # Präfix in der Schreibweise des vorhandenen Ordners, sonst verschachtelt Bitwarden nicht
+            # EN: prefix spelled like the existing folder, otherwise Bitwarden doesn't nest it
+            name = "/".join(teile[:k])
+            name = echt.get(name.casefold(), name)
+            if name.count("/") == k - 1:
+                teile[:k] = name.split("/")
+            if name.casefold() not in ids:
+                vorher()
+                r = self._schreiben("POST", "/object/folder", {"name": name}, sync=False)
+                if not r.get("id"):
+                    raise BwFehler(tr("Ordner „{name}“ ließ sich nicht anlegen").format(name=name))
+                ids[name.casefold()] = r["id"]
+                echt[name.casefold()] = name
+                neue.append(r["id"])
+        return ids["/".join(teile).casefold()]
+
+    def _neue_ordner_loeschen(self, neue: list[str]) -> None:
+        """Von uns angelegte Ordner wieder löschen, aber nur leere: Bitwarden würde den Inhalt sonst
+        stillschweigend „ohne Ordner“ stellen. EN: delete folders we created, only if empty."""
+        if not neue:
+            return
+        try:
+            pfade, belegt = self._ordner_lesen()
+            for f in reversed(neue):
+                name = pfade.get(f)
+                if name and f not in belegt and not any(n.startswith(name + "/") for n in pfade.values()):
+                    self._schreiben("DELETE", f"/object/folder/{f}", sync=False)
+                    del pfade[f]
+        except Exception:  # noqa: BLE001 – nie den eigentlichen Fehler verdecken
+            pass                           # dann bleibt ein leerer Ordner übrig – EN: an empty folder remains
+
+    def ordner_zuordnen(self, zuordnung: dict[str, str], pruefen=None) -> Aktion:
+        if not zuordnung:
+            raise BwFehler(tr("Nichts zu verschieben"))
+        from tresorwart.ordner import ist_import_ordner
+        self._vor()
+        liste = self.bw._anfrage("GET", "/list/object/folders").get("data") or []
+        name_von = {f.get("id"): f.get("name") or "" for f in liste if isinstance(f, dict) and f.get("id")}
+        ids = {n.casefold(): i for i, n in name_von.items()}      # Groß-/Kleinschreibung egal
+        echt = {n.casefold(): n for n in name_von.values()}       # vorhandene Schreibweise übernehmen
+        a = Aktion("ordner", "")
+        uebersprungen = 0
+        gemerkt = []
+
+        def merken():
+            if not gemerkt:
+                gemerkt.append(self._merken(a))
+
+        def ordner_id(pfad: str) -> str:
+            return self._ordner_finden(pfad, ids, echt, a.neue_ordner, merken)
+
+        try:
+            for item_id, pfad in zuordnung.items():
+                if pruefen is not None:
+                    pruefen()
+                if not pfad.strip("/ "):
+                    uebersprungen += 1
+                    continue
+                d = self._hole(item_id)
+                try:
+                    alt = d.get("folderId")
+                    # nur Einträge ohne Ordner oder in einem Import-Ordner; geteilte nie
+                    # EN: only entries without a folder or in an import folder; never shared ones
+                    if d.get("organizationId") or d.get("deletedDate") or (
+                            alt and not (alt in name_von and ist_import_ordner(name_von[alt]))):
+                        uebersprungen += 1
+                        continue
+                    ziel_id = ordner_id(pfad)
+                    if alt == ziel_id:
+                        continue
+                    d["folderId"] = ziel_id
+                    merken()
+                    r = self._schreiben("PUT", f"/object/item/{item_id}", d, sync=False)
+                finally:
+                    _vergessen(d)
+                a.ordner_vorher[item_id] = alt
+                a.revision[item_id] = r.get("revisionDate")
+                _vergessen(r)
+        finally:
+            if self._sync_noetig:
+                try:
+                    self.bw._anfrage("POST", "/sync", zeit=60)
+                    self._sync_noetig = False
+                except Exception:  # noqa: BLE001
+                    pass
+        n = len(a.ordner_vorher)
+        a.text = ntr("{n} Eintrag in Ordner verschoben", "{n} Einträge in Ordner verschoben", n).format(n=n)
+        if uebersprungen:
+            a.text += " · " + ntr("{n} übersprungen (hat schon einen Ordner oder ist geteilt)",
+                                  "{n} übersprungen (haben schon einen Ordner oder sind geteilt)",
+                                  uebersprungen).format(n=uebersprungen)
+        merken()
+        return a
+
+    def _ordner_lesen(self) -> tuple[dict[str, str], set[str]]:
+        """Nach einem Sync: (ID → Name, IDs mit Einträgen). Papierkorb und Archiv zählen mit – ein
+        wiederhergestellter Eintrag soll seinen Ordner noch vorfinden. bw liefert beide nur auf Nachfrage
+        (Archiv nur, wenn das Konto archivieren darf).
+        EN: after a sync; trashed and archived entries count. bw lists both only on request
+        (archived ones only if the account may archive)."""
+        self.bw._anfrage("POST", "/sync", zeit=60)
+        self._sync_noetig = False
+
+        def liste(pfad):
+            d = self.bw._anfrage("GET", pfad).get("data")
+            if not isinstance(d, list):              # nie aus einer kaputten Antwort „leer“ schließen
+                raise BwFehler(tr("Unerwartete Antwort von bw"))
+            return d
+        pfade = {f["id"]: f.get("name") or "" for f in liste("/list/object/folders")
+                 if isinstance(f, dict) and f.get("id")}
+        belegt = set()
+        for frage in ("", "?trash=true", "?archived=true", "?trash=true&archived=true"):
+            for it in liste("/list/object/items" + frage):
+                if it.get("folderId"):
+                    belegt.add(it["folderId"])
+                _vergessen(it)
+        return pfade, belegt
+
+    def leere_ordner(self) -> list[tuple[str, str]]:
+        return _leere(*self._ordner_lesen())
+
+    def leere_ordner_loeschen(self, ids: list[str], pruefen=None) -> Aktion:
+        pfade, belegt = self._ordner_lesen()
+        leer = dict(_leere(pfade, belegt))
+        a = Aktion("ordner_leer", "")
+        uebersprungen = 0
+        try:
+            # tiefste zuerst; ein Ordner mit verbliebenem Unterordner bleibt, sonst zerfällt die Verschachtelung
+            # EN: deepest first; a folder that still has a subfolder stays, or nesting would break
+            for i in sorted(dict.fromkeys(ids), key=lambda x: -pfade.get(x, "").count("/")):
+                if pruefen is not None:
+                    pruefen()
+                name = pfade.get(i, "")
+                if i not in leer or any(n.startswith(name + "/") for n in pfade.values()):
+                    uebersprungen += 1
+                    continue
+                fehler = None
+                try:
+                    self._schreiben("DELETE", f"/object/folder/{i}", sync=False)
+                except Exception as e:  # noqa: BLE001 – vielleicht ging nur die Antwort verloren: nachsehen
+                    if self._ordner_noch_da(i):
+                        raise
+                    fehler = e
+                del pfade[i]
+                a.ordner_weg.append((i, name, name in pfade.values()))
+                a.text = _leer_text(len(a.ordner_weg), 0)
+                if len(a.ordner_weg) == 1:
+                    self._merken(a)                  # sofort: auch nach einem Abbruch rückgängig machbar
+                if fehler is not None:
+                    raise fehler
+        finally:
+            if self._sync_noetig:
+                try:
+                    self.bw._anfrage("POST", "/sync", zeit=60)
+                    self._sync_noetig = False
+                except Exception:  # noqa: BLE001 – wird vor dem nächsten Zugriff nachgeholt
+                    pass
+        if not a.ordner_weg:
+            raise BwFehler(tr("Kein Ordner gelöscht – keiner davon ist noch leer"))
+        a.text = _leer_text(len(a.ordner_weg), uebersprungen)
+        return a
+
+    def _ordner_noch_da(self, ordner_id: str) -> bool:
+        """Im Zweifel ja. EN: yes when in doubt."""
+        try:
+            self.bw._anfrage("POST", "/sync", zeit=60)
+            liste = self.bw._anfrage("GET", "/list/object/folders").get("data")
+            return not isinstance(liste, list) or any(f.get("id") == ordner_id for f in liste)
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _ordner_wiederherstellen(self, a: Aktion) -> None:
+        """Gelöschte Ordner neu anlegen. Sie bekommen neue IDs – ältere Aktionen im Journal darauf umstellen.
+        EN: recreate deleted folders; they get new IDs, so repoint older journal actions."""
+        liste = self.bw._anfrage("GET", "/list/object/folders").get("data") or []
+        da = {f.get("name"): f["id"] for f in liste if isinstance(f, dict) and f.get("id")}
+        try:
+            while a.ordner_weg:
+                alt, name, doppelt = a.ordner_weg[-1]   # Elternordner zuerst (wurden zuletzt gelöscht)
+                # inzwischen neu angelegt? dann den nehmen – außer es gab schon vorher zwei gleichnamige
+                # EN: reuse one created since, unless there were two of that name all along
+                neu = (None if doppelt else da.get(name)) or self._schreiben("POST", "/object/folder", {"name": name}, sync=False).get("id")
+                if not neu:
+                    raise BwFehler(tr("Ordner „{name}“ ließ sich nicht anlegen").format(name=name))
+                with self._sperre:
+                    for x in self._journal:
+                        x.ordner_vorher = {i: neu if o == alt else o for i, o in x.ordner_vorher.items()}
+                        x.neue_ordner = [neu if o == alt else o for o in x.neue_ordner]
+                        for v in x.vorher:
+                            if v.get("folderId") == alt:
+                                v["folderId"] = neu
+                a.ordner_weg.pop()                   # bei einem Fehler macht ein zweiter Versuch hier weiter
+        finally:
+            if self._sync_noetig:
+                try:
+                    self.bw._anfrage("POST", "/sync", zeit=60)
+                    self._sync_noetig = False
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _zuruecknehmen(self, a: Aktion) -> None:
         self._vor()
@@ -692,6 +966,26 @@ class Schreiber(Ziel):
             _vergessen(jetzt)
             if geaendert:
                 raise BwFehler(tr("Eintrag wurde inzwischen anderswo geändert – Rückgängig nicht möglich"))
+        if a.art == "ordner_leer":
+            self._ordner_wiederherstellen(a)
+            return
+        if a.art == "ordner":
+            for i, alt in a.ordner_vorher.items():
+                d = self._hole(i)
+                try:
+                    d["folderId"] = alt
+                    r = self._schreiben("PUT", f"/object/item/{i}", {**d, "revisionDate": a.revision[i]}, sync=False)
+                finally:
+                    _vergessen(d)
+                self._revision_weitergeben(a, i, r.get("revisionDate"))
+                _vergessen(r)
+            self._neue_ordner_loeschen(a.neue_ordner)
+            try:
+                self.bw._anfrage("POST", "/sync", zeit=60)
+                self._sync_noetig = False
+            except Exception:  # noqa: BLE001 – zurückgenommen ist es schon; Sync wird nachgeholt
+                self._sync_noetig = True
+            return
         if a.art == "neu" and a.neu_id:
             self._schreiben("DELETE", f"/object/item/{a.neu_id}")
             return
@@ -710,6 +1004,7 @@ class Schreiber(Ziel):
                 continue
             self._revision_weitergeben(a, i, jetzt.get("revisionDate"))
             _vergessen(jetzt)
+        self._neue_ordner_loeschen(a.neue_ordner)
 
     def _revision_weitergeben(self, a: Aktion, item_id: str, rev: str | None) -> None:
         """Rückgängig hat den Eintrag neu geschrieben: ältere Aktionen auf denselben Eintrag
@@ -1048,8 +1343,12 @@ class KeePassZiel(Ziel):
                     haupt.delete_custom_property(k)
                 haupt.url = bleiben[0] if bleiben else ""
                 self._url_setzen(haupt, bleiben[1:])
-            if (q := gewaehlt("ordner")) is not None and q.group is not None and q.group != haupt.group:
-                kp.move_entry(haupt, q.group)
+            if isinstance(w.get("ordner_text"), str):          # im Dialog gewählter Pfad, leer = oberste Ebene
+                g = self._gruppe_finden(kp, w["ordner_text"])
+            else:
+                g = q.group if (q := gewaehlt("ordner")) is not None else None
+            if g is not None and g != haupt.group:
+                kp.move_entry(haupt, g)
             for a in andere:
                 try:
                     kp.trash_entry(a)
@@ -1061,6 +1360,106 @@ class KeePassZiel(Ziel):
                                                   "„{name}“ mit {n} Dublette(n) zusammengeführt",
                                                   n).format(name=haupt.title, n=n),
                           geloescht=list(weg_ids))
+        return self._ausfuehren(arbeit)
+
+    @staticmethod
+    def _gruppe_finden(kp, pfad: str):
+        """Gruppe zum Pfad, Fehlendes wird angelegt. EN: group for a path, created if missing."""
+        g = kp.root_group
+        if pfad.strip("/ "):                        # gibt es genau so (auch Gruppen mit „/“ im Namen)
+            from tresorwart.keepass import _gruppe_oder_none, _im_papierkorb
+            korb = _gruppe_oder_none(kp, "recyclebin_group")
+            for x in kp.groups:
+                if x.path and "/".join(t or "" for t in x.path) == pfad and x != korb and not _im_papierkorb(x, korb):
+                    return x
+        for teil in [t.strip() for t in pfad.split("/") if t.strip()]:
+            kind = next((x for x in g.subgroups if x.name == teil), None) or next(
+                (x for x in g.subgroups if (x.name or "").casefold() == teil.casefold()), None)
+            g = kind if kind is not None else kp.add_group(g, teil)
+        return g
+
+    def ordner_zuordnen(self, zuordnung: dict[str, str], pruefen=None) -> Aktion:
+        if not zuordnung:
+            raise BwFehler(tr("Nichts zu verschieben"))
+
+        def arbeit(kp):
+            from tresorwart.ordner import ist_import_ordner
+            n = weg = 0
+            from tresorwart.keepass import _gruppe_oder_none
+            papierkorb = _gruppe_oder_none(kp, "recyclebin_group")
+            for item_id, pfad in zuordnung.items():
+                if pruefen is not None:
+                    pruefen()
+                e = self._eintrag(kp, item_id)
+                jetzt = "/".join(x for x in (e.group.path if e.group is not None else []) if x)
+                if not pfad.strip("/ ") or (papierkorb is not None and e.group == papierkorb) or (
+                        jetzt and not ist_import_ordner(jetzt)):
+                    weg += 1
+                    continue
+                g = self._gruppe_finden(kp, pfad)
+                if e.group != g:
+                    kp.move_entry(e, g)
+                    n += 1
+            text = ntr("{n} Eintrag in Ordner verschoben", "{n} Einträge in Ordner verschoben", n).format(n=n)
+            if weg:
+                text += " · " + ntr("{n} übersprungen (hat schon einen Ordner oder ist geteilt)",
+                                    "{n} übersprungen (haben schon einen Ordner oder sind geteilt)", weg).format(n=weg)
+            return Aktion("ordner", text)
+        return self._ausfuehren(arbeit)
+
+    @staticmethod
+    def _ordner_lesen(kp) -> tuple[dict[str, str], set[str], dict]:
+        """(ID → Pfad, belegte IDs, ID → Gruppe) ohne Wurzel, Papierkorb und Vorlagen. Gruppen mit
+        Notizen gelten als belegt. EN: without root, recycle bin, templates; groups with notes count as used."""
+        from tresorwart.keepass import _gruppe_oder_none, _vorlagen_gruppe
+        tabu = {g.uuid for g in (_gruppe_oder_none(kp, "recyclebin_group"), _vorlagen_gruppe(kp)) if g is not None}
+        pfade, belegt, gruppen = {}, set(), {}
+
+        def lauf(g, vorne):
+            for kind in g.subgroups:
+                i, pfad = str(kind.uuid), f"{vorne}{kind.name or ''}"
+                if kind.uuid in tabu:
+                    if vorne:                        # Elternordner von Papierkorb/Vorlagen nie löschen
+                        belegt.add(str(g.uuid))
+                    continue
+                pfade[i], gruppen[i] = pfad, kind
+                if kind.entries or (kind.notes or "").strip():
+                    belegt.add(i)
+                lauf(kind, pfad + "/")
+        lauf(kp.root_group, "")
+        # frühere Ordner von Einträgen im Papierkorb (KDBX 4.1) fürs Wiederherstellen behalten
+        # EN: keep former folders of trashed entries so they can be restored
+        korb = _gruppe_oder_none(kp, "recyclebin_group")
+        for knoten in korb._element.iter("PreviousParentGroup") if korb is not None else ():
+            try:
+                belegt.add(str(uuid.UUID(bytes=base64.b64decode(knoten.text or ""))))
+            except ValueError:
+                continue
+        return pfade, belegt, gruppen
+
+    def leere_ordner(self) -> list[tuple[str, str]]:
+        with self.c._sperre:
+            kp = self.c._kp
+        if kp is None:
+            raise BwFehler(tr("Tresor ist gesperrt"))
+        return _leere(*self._ordner_lesen(kp)[:2])
+
+    def leere_ordner_loeschen(self, ids: list[str], pruefen=None) -> Aktion:
+        def arbeit(kp):
+            pfade, belegt, gruppen = self._ordner_lesen(kp)
+            leer = dict(_leere(pfade, belegt))
+            n = weg = 0
+            for i in sorted(dict.fromkeys(ids), key=lambda x: -len(gruppen[x].path) if x in gruppen else 0):
+                if pruefen is not None:
+                    pruefen()
+                if i not in leer or gruppen[i].subgroups or gruppen[i].entries:
+                    weg += 1
+                    continue
+                kp.delete_group(gruppen[i])
+                n += 1
+            if not n:
+                raise BwFehler(tr("Kein Ordner gelöscht – keiner davon ist noch leer"))
+            return Aktion("ordner_leer", _leer_text(n, weg))
         return self._ausfuehren(arbeit)
 
     def _zuruecknehmen(self, a: Aktion) -> None:
