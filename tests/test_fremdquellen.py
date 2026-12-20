@@ -238,14 +238,14 @@ def test_allgemein_haupttresor_und_nebenspeicher(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     from tresorwart import einstellungen as E
     a = E.Allgemein.laden()
-    assert a.haupttresor == "" and a.neben("firefox:/x").umgang == E.UMGANG_STEHEN
+    assert a.haupttresor == "" and a.neben("keepass:/x").gruppe == E.STANDARD_GRUPPE
     a.haupttresor = "konto-abc"
-    a.neben_setzen("keepass:/k.kdbx", E.Nebenspeicher(E.UMGANG_MARKIEREN, "Erledigt"))
+    a.neben_setzen("keepass:/k.kdbx", E.Nebenspeicher("Erledigt"))
     b = E.Allgemein.laden()
     assert b.haupttresor == "konto-abc"
-    assert b.neben("keepass:/k.kdbx") == E.Nebenspeicher(E.UMGANG_MARKIEREN, "Erledigt")
-    b.nebenspeicher["kaputt"] = {"umgang": "unsinn"}
-    assert b.neben("kaputt").umgang == E.UMGANG_STEHEN
+    assert b.neben("keepass:/k.kdbx") == E.Nebenspeicher("Erledigt")
+    b.nebenspeicher["alt"] = {"umgang": "loeschen", "gruppe": "G"}      # Datei aus 0.4
+    assert b.neben("alt") == E.Nebenspeicher("G")
     assert "Erledigt" in E.Allgemein.pfad().read_text() and "pw" not in E.Allgemein.pfad().read_text()
 
 

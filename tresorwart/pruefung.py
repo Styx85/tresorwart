@@ -114,6 +114,11 @@ def _befunde_verbesserung(e: Eintrag, verz: Verzeichnis, einst: Einstellungen) -
     return b
 
 
+def gruende(e: Eintrag) -> list[Befund]:
+    """Was die Ampel rot oder gelb macht, Rot zuerst; ohne „doppelter Eintrag“."""
+    return sorted((b for b in e.befunde if b.stufe in (ROT, GELB) and b.art != "dublette"), key=lambda b: b.stufe != ROT)
+
+
 def ampel(befunde: list[Befund], hat_passwort: bool) -> str:
     stufen = {x.stufe for x in befunde}
     if ROT in stufen:

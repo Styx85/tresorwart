@@ -32,6 +32,13 @@ from pathlib import Path
 from tresorwart.i18n import tr
 
 
+# Direkt nach einem Sync kennt bw serve seine Einträge kurz nicht (gemessen rund 0,1 s): „Not found“
+# oder eine leere Liste. Dann mehrmals nachfragen, bevor wir es glauben.
+# EN: right after a sync bw serve briefly (about 0.1 s) does not know its entries; ask again before believing it.
+NACHFRAGEN = 10
+NACHFRAGE_PAUSE_S = 0.15
+
+
 class BwFehler(Exception):
     pass
 
@@ -229,6 +236,16 @@ class BwClient:
                 raise BwFehler(tr("bw serve startet nicht")) from e
 
     def _anfrage(self, methode: str, pfad: str, koerper: dict | None = None, zeit: float = 120) -> dict:
+        eintrag = pfad.startswith(("/object/item/", "/restore/item/"))
+        for versuch in range(NACHFRAGEN + 1):
+            try:
+                return self._anfrage_einmal(methode, pfad, koerper, zeit)
+            except BwFehler as e:             # „Not found“: bw hat nichts getan, Wiederholen ist gefahrlos
+                if not eintrag or versuch == NACHFRAGEN or str(e).strip(" .").lower() != "not found":
+                    raise
+            time.sleep(NACHFRAGE_PAUSE_S)
+
+    def _anfrage_einmal(self, methode: str, pfad: str, koerper: dict | None, zeit: float) -> dict:
         with self._sperre:
             if not self._sock:
                 raise BwFehler(tr("bw läuft nicht"))
@@ -320,7 +337,11 @@ class BwClient:
         return {f["id"]: f.get("name") or "" for f in liste if isinstance(f, dict) and f.get("id")}
 
     def eintraege(self) -> list[dict]:
-        daten = self._anfrage("GET", "/list/object/items").get("data")
+        for versuch in range(NACHFRAGEN + 1):
+            daten = self._anfrage("GET", "/list/object/items").get("data")
+            if daten != [] or versuch == NACHFRAGEN:
+                break
+            time.sleep(NACHFRAGE_PAUSE_S)
         if not isinstance(daten, list):
             raise BwFehler(tr("Unerwartete Antwort von bw"))
         namen = self.ordner()

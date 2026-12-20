@@ -139,7 +139,10 @@ def lesen(profil: str, tmp: str, hauptpasswort: str, staerke_fn, nur: str | None
             out.append({"uri": uri, "benutzer": benutzer, "ref": lg.get("guid") or str(lg.get("id") or ""),
                         "sha1": sha1_hex(pw) if pw else None,
                         "staerke": staerke_fn(pw, hinweise) if pw else None,
-                        "geaendert_ms": lg.get("timePasswordChanged") or lg.get("timeCreated")})
+                        "geaendert_ms": lg.get("timePasswordChanged") or lg.get("timeCreated"),
+                        # beim Import sind beide Zeiten gleich; eine Minute Luft
+                        "belegt": bool(lg.get("timePasswordChanged") and lg.get("timeCreated")
+                                       and lg["timePasswordChanged"] - lg["timeCreated"] > 60_000)})
             pw = None  # noqa: F841
         if logins and not out:
             raise Fehler("keine Anmeldedaten entschlüsselbar")

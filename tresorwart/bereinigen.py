@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tresorwart import abgleich, fremdquellen
+from tresorwart import abgleich, aufraeumen, fremdquellen
 from tresorwart.einstellungen import STANDARD_GRUPPE, UMGANG_LOESCHEN, UMGANG_MARKIEREN
 from tresorwart.fremdquellen import QuelleFehler
 from tresorwart.i18n import ntr, tr
@@ -41,6 +41,7 @@ class Bereinigt:
     sicherung: str = ""                          # Pfad der Sicherungsdatei (falls auf Platte)
     refs: list[str] = field(default_factory=list)
     _rueck: object = field(default=None, repr=False)   # Rückgängig-Funktion (hält Sicherung im RAM)
+    abgelehnt: set[str] = field(default_factory=set)   # angefragt, aber nach frischem Vergleich nicht erlaubt
 
     @property
     def rueckgaengig_moeglich(self) -> bool:
@@ -199,10 +200,17 @@ def sync_hinweis(q: fremdquellen.Quelle) -> str | None:
     return None
 
 
-def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool) -> set[str]:
+def _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch) -> set[str]:
+    ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+    if abbruch is not None:
+        abbruch.abgelehnt = set(refs) - ok
+    return ok
+
+
+def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str]) -> set[str]:
     """Neu verglichen: nur, was jetzt noch gleich (bzw. sicher veraltet) ist – nie geschützte
     Einträge (Programm-Zugangsdaten, geteilte Organisations-Einträge) und nie ein Eintrag, der
-    selbst im Haupttresor steht."""
+    selbst im Haupttresor steht. mit_veralteten: True = alle, oder nur diese refs dürfen veraltet sein."""
     erg = abgleich.abgleichen(tresor, fremd)
     nach_ref = {e.ref: e for e in fremd}
     tresor_ids = {e.id for e in tresor}
@@ -214,26 +222,21 @@ def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool) -> set[str]:
             if f.kategorie == abgleich.GLEICH:
                 fe = nach_ref.get(ref)
                 # ohne Benutzer: nur, wenn ein Tresor-Eintrag genau diese Adresse hat
-                if fe is not None and not fe.benutzer.strip() and fe.host and not any(
-                        fe.host in e.hosts for e in tresor if e.id in f.tresor_ids):
+                if fe is not None and not aufraeumen.gleich_darf_weg(
+                        fe.host, fe.benutzer, [e for e in tresor if e.id in f.tresor_ids]):
                     continue
                 ok.add(ref)
-            elif f.kategorie == abgleich.ABWEICHEND and mit_veralteten:
+            elif f.kategorie == abgleich.ABWEICHEND and (mit_veralteten is True or (mit_veralteten and ref in mit_veralteten)):
                 fe = nach_ref.get(ref)
-                if fe is None or not fe.benutzer.strip() or fe.geaendert is None:
-                    continue
-                host, wer = fe.host, fe.benutzer.strip().casefold()
-                # gleicher Benutzer, gleiche Adresse (nicht nur Domain), Tresor eindeutig jünger
-                if host and any(e.benutzer.strip().casefold() == wer and host in e.hosts
-                                and e.pw_geaendert and e.pw_geaendert > fe.geaendert
-                                for e in tresor if e.id in f.tresor_ids):
+                if fe is not None and aufraeumen.veraltet_darf_weg(
+                        fe.host, fe.benutzer, fe.geaendert, [e for e in tresor if e.id in f.tresor_ids]):
                     ok.add(ref)
     return ok
 
 
 # ----------------------------------------------------------------------------- je Quelle
 def bereinigen(q: fremdquellen.Quelle, refs: list[str], umgang: str, gruppe: str, tresor: list,
-               staerke_fn, hauptpasswort: str | None = None, mit_veralteten: bool = False,
+               staerke_fn, hauptpasswort: str | None = None, mit_veralteten: bool | set[str] = False,
                abbruch: fremdquellen.Abbruch | None = None, haupt=None) -> Bereinigt:
     """haupt: Profil des Haupttresors – ist der Nebenspeicher in Wahrheit derselbe Tresor, wird
     nichts angefasst."""
@@ -250,12 +253,18 @@ def bereinigen(q: fremdquellen.Quelle, refs: list[str], umgang: str, gruppe: str
     elif q.extra.get("profil"):
         raise QuelleFehler(tr("Haupttresor unbekannt – nichts bereinigt"))
     if umgang not in (UMGANG_LOESCHEN, UMGANG_MARKIEREN):
-        raise QuelleFehler(tr("Für diesen Speicher ist „stehen lassen“ eingestellt"))
+        raise QuelleFehler(tr("Unbekannte Aktion – nichts bereinigt"))
     if umgang == UMGANG_MARKIEREN and q.art != "keepass":
         raise QuelleFehler(tr("Markieren geht nur bei KeePass"))
     grund = laeuft(q)
     if grund:
         raise QuelleFehler(grund)
+    b = _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch)
+    b.abgelehnt = getattr(abbruch, "abgelehnt", set())
+    return b
+
+
+def _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch) -> Bereinigt:
     if q.art == "firefox":
         return _firefox(q, refs, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch)
     if q.art == "chromium":
@@ -274,7 +283,7 @@ def _firefox(q, refs, tresor, staerke_fn, hp, mit_veralteten, abbruch) -> Berein
     pfad = os.path.join(q.pfad, "logins.json")
     stand = _datei_hash(pfad)
     fremd = q.lesen(staerke_fn, hp, abbruch)
-    ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
     if not ok:
         return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
     abbruch.pruefen()
@@ -313,7 +322,7 @@ def _firefox(q, refs, tresor, staerke_fn, hp, mit_veralteten, abbruch) -> Berein
 
 def _chromium(q, refs, tresor, staerke_fn, mit_veralteten, abbruch) -> Bereinigt:
     fremd = q.lesen(staerke_fn, None, abbruch)
-    ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
     if not ok:
         return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
     abbruch.pruefen()
@@ -436,7 +445,7 @@ def _chromium(q, refs, tresor, staerke_fn, mit_veralteten, abbruch) -> Bereinigt
 
 def _schluesselbund(q, refs, tresor, staerke_fn, mit_veralteten, abbruch) -> Bereinigt:
     fremd = q.lesen(staerke_fn, None, abbruch)
-    ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
     if not ok:
         return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
     import gi
@@ -511,7 +520,7 @@ def _keepass(q, refs, umgang, gruppe, tresor, staerke_fn, hp, mit_veralteten, ab
             raise QuelleFehler(tr("{quelle}: Datei wurde gerade woanders geändert – nichts geändert").format(quelle=q.name))
         items = c.eintraege()                       # ohne Papierkorb und Vorlagen
         fremd = fremdquellen.items_zu_eintraegen(q, items, staerke_fn)
-        ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+        ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
         if not ok:
             return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
         if umgang == UMGANG_MARKIEREN:
@@ -575,7 +584,7 @@ def _bitwarden(q, refs, tresor, staerke_fn, hp, mit_veralteten, abbruch=None) ->
     try:
         items = [i for i in c.eintraege() if i.get("type") == 1]
         fremd = fremdquellen.items_zu_eintraegen(q, items, staerke_fn)
-        ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+        ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
         n, geaendert, fehler = 0, [], None
         for i in sorted(ok):
             if abbruch is not None and abbruch.abgebrochen:      # gesperrt: sofort aufhören

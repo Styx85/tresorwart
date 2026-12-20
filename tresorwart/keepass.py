@@ -118,6 +118,8 @@ def als_item(e, kp=None) -> dict:
             "password": passwort,
             "totp": totp or None,
             "passwordRevisionDate": _iso(_pw_geaendert(e)),
+            # nur ein anderes Passwort im Verlauf belegt eine Änderung; sonst ist es der Tag der Anlage/des Imports
+            "_datum_belegt": any(h.password != e.password for h in (e.history or [])),
             "fido2Credentials": [{"credentialId": "keepassxc"}] if passkey else [],
             "uris": [{"uri": u} for u in urls if u],
         },

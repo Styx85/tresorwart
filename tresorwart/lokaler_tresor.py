@@ -183,7 +183,7 @@ class LokalClient:
         elif self.art == ART_CHROMIUM:
             zeilen, _n, _g = fremdquellen.chromium_zeilen(q)
             try:
-                for uri, benutzer, pw, geaendert, ref in zeilen:
+                for uri, benutzer, pw, geaendert, ref, _belegt in zeilen:
                     out.append(self._item(ref, urlsplit(uri).hostname or uri, benutzer, pw, [uri] if uri else [],
                                           geaendert))
             finally:
@@ -204,7 +204,8 @@ class LokalClient:
     @staticmethod
     def _item(ref, name, benutzer, pw, uris, geaendert, sha1=None, staerke=None) -> dict:
         login = {"username": benutzer or "", "password": pw, "uris": [{"uri": u} for u in uris],
-                 "passwordRevisionDate": _iso(geaendert)}
+                 # Browser und Schlüsselbund unterscheiden nicht zwischen Passwortänderung und Import
+                 "passwordRevisionDate": _iso(geaendert), "_datum_belegt": False}
         if sha1:
             login["_sha1"], login["_staerke"] = sha1, staerke
         return {"id": ref, "type": 1, "name": name or "", "login": login, "revisionDate": _iso(geaendert)}

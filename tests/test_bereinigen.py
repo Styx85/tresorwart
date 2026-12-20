@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import pytest
 
 from tresorwart import bereinigen, fremdquellen
-from tresorwart.einstellungen import UMGANG_LOESCHEN, UMGANG_MARKIEREN, UMGANG_STEHEN
+from tresorwart.einstellungen import UMGANG_LOESCHEN, UMGANG_MARKIEREN
 from tests.test_fremdquellen import (HIER, _chromium_profil, _chromium_wert, _firefox_profil, _t, _webkit, nss_da,
                                      stark)
 
@@ -55,8 +55,8 @@ def _zeilen(prof):
 def test_chromium_nur_gleiche_und_rueckgaengig(tmp_path):
     prof, q, tresor = _chromium(tmp_path)
     alle = [e.ref for e in q.lesen(stark)]
-    with pytest.raises(fremdquellen.QuelleFehler, match="stehen lassen"):
-        bereinigen.bereinigen(q, alle, UMGANG_STEHEN, "", tresor, stark)
+    with pytest.raises(fremdquellen.QuelleFehler, match="Unbekannte Aktion"):
+        bereinigen.bereinigen(q, alle, "stehen", "", tresor, stark)
     with pytest.raises(fremdquellen.QuelleFehler, match="nur bei KeePass"):
         bereinigen.bereinigen(q, alle, UMGANG_MARKIEREN, "x", tresor, stark)
     b = bereinigen.bereinigen(q, alle, UMGANG_LOESCHEN, "", tresor, stark)   # alle angefragt …

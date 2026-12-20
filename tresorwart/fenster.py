@@ -21,9 +21,11 @@ from tresorwart import abgleich, fremdquellen, keepass, lokaler_tresor, ordner
 from tresorwart.einstellungen import (ANBIETER, ANMELDEWEG_METHODE, ANMELDEWEGE, ART_BITWARDEN, ART_FIREFOX, ART_KEEPASS,
                                       ART_SCHLUESSELBUND, ARTEN_LOKAL, Profil, alle_profile,
                                       neuer_name, server_name, zuletzt_merken)
+from tresorwart.fortschritt import Fortschritt
 from tresorwart.hibp import HibpPruefer
 from tresorwart.i18n import ntr, tr, zahl
 from tresorwart.zeilen import textzeile, toast_text
+from tresorwart.stick_seite import StickAnbindung
 from tresorwart.modell import GELB, GRAU, GRUEN, INFO, ROT, Eintrag
 from tresorwart.verzeichnis import Verzeichnis
 from tresorwart.zwischenablage import LOESCHEN_NACH_S, GeheimeAblage
@@ -112,6 +114,7 @@ class Fenster(Adw.ApplicationWindow):
         self._rang: dict[str, int] = {}
         self._bw_reihe = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bw")
         self.abgleich = AbgleichSeite(self)
+        self.stick = StickAnbindung(self)
 
         prov = Gtk.CssProvider()
         prov.load_from_data(CSS)
@@ -140,6 +143,7 @@ class Fenster(Adw.ApplicationWindow):
         self._formular_laden()
         self._titel_setzen()
         self._bw_vorbereiten()
+        self.stick.beobachten()
         im_hintergrund(lambda: Verzeichnis.laden(Profil.cache_verzeichnis()), self._verzeichnis_da, lambda _e: None)
 
     # ------------------------------------------------------------------ Seiten
@@ -231,6 +235,7 @@ class Fenster(Adw.ApplicationWindow):
         self.feld_code = Adw.EntryRow(title=tr("2FA-Code"))
         gruppe.add(self.feld_pw)
         gruppe.add(self.feld_code)
+        gruppe.add(self.stick.schalter)
         box.append(gruppe)
         for f in (self.feld_server, self.feld_datei, self.feld_email, self.feld_client_id, self.feld_client_secret,
                   self.feld_pw, self.feld_code):
@@ -242,6 +247,7 @@ class Fenster(Adw.ApplicationWindow):
                                            css_classes=["pill", "suggested-action"])
         self.knopf_entsperren.connect("clicked", lambda *_: self._entsperren_klick())
         box.append(self.knopf_entsperren)
+        box.append(self.stick.knopf)
         self.sperr_dreher = Adw.Spinner(visible=False, halign=Gtk.Align.CENTER)
         box.append(self.sperr_dreher)
         self.sperr_fehler = Gtk.Label(wrap=True, css_classes=["error"], visible=False, justify=Gtk.Justification.CENTER)
@@ -262,6 +268,7 @@ class Fenster(Adw.ApplicationWindow):
         self.gruppe_entfernen = Adw.PreferencesGroup()
         self.knopf_entfernen = Adw.ButtonRow(title=tr("Konto aus Tresorwart entfernen"), css_classes=["destructive-action"])
         self.knopf_entfernen.connect("activated", lambda *_: self._entfernen_fragen())
+        self.gruppe_entfernen.add(self.stick.vergessen_zeile)
         self.gruppe_entfernen.add(self.knopf_entfernen)
         # übrig gebliebene lokale Kopie eines früheren Bitwarden-Kontos (nach „Behalten“)
         self._bw_kopie_laeuft = False
@@ -354,7 +361,10 @@ class Fenster(Adw.ApplicationWindow):
         neu = Gio.SimpleAction(name="neu")
         neu.connect("activate", lambda *_: self._neu_pruefen())
         self.add_action(neu)
-        return self.split
+        self.fortschritt = Fortschritt()
+        ganz = Adw.ToolbarView(content=self.split, bottom_bar_style=Adw.ToolbarStyle.RAISED)
+        ganz.add_bottom_bar(self.fortschritt)
+        return ganz
 
     # ------------------------------------------------------------- bw / Sperre
     def _bw(self, arbeit, fertig=None, fehler=None):
@@ -573,6 +583,7 @@ class Fenster(Adw.ApplicationWindow):
         self._formular_laden()
         self._titel_setzen()
         self._bw_vorbereiten()
+        self.stick.beobachten()
 
     def _datei_waehlen(self, feld: Adw.EntryRow, titel: str):
         d = Gtk.FileDialog(title=titel)
@@ -607,6 +618,7 @@ class Fenster(Adw.ApplicationWindow):
     def _entfernen(self):
         p, bw = self.profil, self.bw
         self.lauf += 1
+        self.stick.vergessen()
         self._beschaeftigt(True)
 
         def arbeit():
@@ -635,7 +647,8 @@ class Fenster(Adw.ApplicationWindow):
         kopie = (not self.demo and self.profil.gespeichert() and self.profil._bw_reste() is not None)
         self.knopf_entfernen.set_visible(self.wechseln and self.profil.gespeichert())
         self.knopf_bw_kopie.set_visible(kopie)
-        self.gruppe_entfernen.set_visible((self.wechseln and self.profil.gespeichert()) or kopie)
+        self.gruppe_entfernen.set_visible((self.wechseln and self.profil.gespeichert()) or kopie
+                                          or self.stick.eingerichtet())
         self._formular_anpassen()
         if neu:
             self.sperr_status.add_css_class("compact")
@@ -686,6 +699,7 @@ class Fenster(Adw.ApplicationWindow):
             self.feld_client_id.grab_focus()
         else:
             self.feld_pw.grab_focus()
+        self.stick.seite_gezeigt()
 
     def _abmelden_fragen(self):
         d = Adw.AlertDialog(heading=tr("Abmelden?"),
@@ -700,6 +714,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def _abmelden(self):
         self.lauf += 1
+        self.stick.vergessen()
         self._beschaeftigt(True)
 
         def fertig(status):
@@ -714,6 +729,8 @@ class Fenster(Adw.ApplicationWindow):
 
     def _beschaeftigt(self, ja: bool):
         self.knopf_entsperren.set_sensitive(not ja)
+        self.stick.knopf.set_sensitive(not ja)
+        self.stick.vergessen_zeile.set_sensitive(not ja)
         self.knopf_abmelden.set_sensitive(not ja)
         self.knopf_entfernen.set_sensitive(not ja)
         self.knopf_bw_kopie.set_sensitive(not ja)
@@ -732,7 +749,6 @@ class Fenster(Adw.ApplicationWindow):
         if not pw and not nur_schluessel and not ohne_pw:
             self.feld_pw.grab_focus()
             return
-        lauf = self.lauf
         weg = self._weg()
         if self._anmeldung_noetig() and self._lokale_art():
             einst = self._einrichtung_lesen()
@@ -768,12 +784,20 @@ class Fenster(Adw.ApplicationWindow):
             del csec
         else:
             arbeit = functools.partial(self.bw.entsperren, pw)
-        self.feld_pw.set_text("")
+        arbeit = self.stick.einpacken(arbeit, pw)
         del pw  # nur noch im partial bis zum Ende des Aufrufs
+        self._entsperren_start(arbeit, weg)
+
+    def _entsperren_start(self, arbeit, weg: str = ""):
+        """Entsperren/Anmelden im Hintergrund; arbeit wirft BwFehler mit anzeigbarem Text."""
+        lauf = self.lauf
+        self.feld_pw.set_text("")
         self._beschaeftigt(True)
         self.sperr_fehler.set_visible(False)
 
         def fehler(e):
+            if client.entsperrt:                # nie offen hinter der Sperrseite stehen lassen
+                self._bw(client.sperren)
             if lauf != self.lauf:
                 return
             text = str(e) if isinstance(e, BwFehler) else tr("Entsperren fehlgeschlagen")
@@ -1003,7 +1027,11 @@ class Fenster(Adw.ApplicationWindow):
                 self._bw(client.sperren)
             return
         self.status_bw["status"] = "unlocked"
+        self.stick.entsperrt()
         self.autosperre.starten()
+        if self.stick.bildschirm_gesperrt():     # sperrte, während entsperrt wurde: Signal ist schon vorbei
+            self._auto_gesperrt(tr("Bildschirm gesperrt"))
+            return
         self.leck_status = tr("Lese Tresor …")
         self.eintraege = []
         self._liste_fuellen()
@@ -1101,6 +1129,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def sperren(self, grund: str = ""):
         self.lauf += 1
+        self.stick.gesperrt()
         # zuerst bw beenden (Schlüssel weg) – erst danach gibt die Autosperre den Ruhezustand frei
         self.bw.sperren()
         self.autosperre.anhalten()
@@ -1113,6 +1142,7 @@ class Fenster(Adw.ApplicationWindow):
         self.hibp.leeren()
         self.ausgewaehlt = None
         self.abgleich.verwerfen()
+        self.fortschritt.beenden()
         self._zeilen.clear()
         self.liste.remove_all()
         self.inhalt_scroll.set_child(None)
@@ -1140,6 +1170,8 @@ class Fenster(Adw.ApplicationWindow):
 
     def _schliessen(self, *_):
         self.lauf += 1
+        self.stick.anhalten()
+        self.fortschritt.beenden()
         self.bw.beenden()
         self.autosperre.anhalten()
         self.ablage.leeren()
@@ -1158,7 +1190,10 @@ class Fenster(Adw.ApplicationWindow):
                                       extra_wichtig=dict(self.profil.extra_wichtig))
 
     def _neu_bewerten(self):
+        self.abgleich.allgemein.pw_daten_anwenden(self.eintraege)
         pruefung.bewerten(self.eintraege, self.lecks, self.verz, self._einstellungen())
+        if self.abgleich.ergebnis is not None:
+            abgleich.nachziehen(self.abgleich.ergebnis.funde, self.eintraege)
         self._liste_fuellen()
 
     # ------------------------------------------------------------------ Liste
@@ -1179,7 +1214,7 @@ class Fenster(Adw.ApplicationWindow):
             if k.startswith("ampel-"):
                 zeile.punkt.remove_css_class(k)
         zeile.punkt.add_css_class(f"ampel-{e.ampel}")
-        zeile.punkt.set_tooltip_text(AMPEL_NAME.get(e.ampel, ""))
+        zeile.punkt.set_tooltip_text("\n".join([AMPEL_NAME.get(e.ampel, "")] + [f"• {b.text}" for b in pruefung.gruende(e)]))
         zeile.punkt.update_property([Gtk.AccessibleProperty.LABEL], [AMPEL_NAME.get(e.ampel, "")])
         zeile.stern.set_visible(e.wichtigkeit >= 3)
         zeile.stern.set_tooltip_text(tr("Sehr wichtig: {grund}").format(grund=e.wichtigkeit_grund))

@@ -49,9 +49,10 @@ server of its own. You can keep several accounts side by side. The interface is 
   from its source. Browsers are only written to while they are closed, and only address, username and
   password are stored there. “Undo” works until you lock the app, but never across changes someone
   else made in the meantime. Deleted entries go to the trash.
-- **Clean up:** afterwards you can clean up the other stores. Whatever is stored exactly the same way
-  in the main vault is deleted there; in KeePass you can instead move it to a group of your choice.
-  Browsers are only cleaned while they are closed, always with a backup first and with “Undo”.
+- **Clean up:** three steps per store: import what is missing, import newer passwords, then delete what
+  is stored exactly the same way in the main vault (optionally outdated logins too). In KeePass you can
+  instead move it to a group of your choice. Whatever stays is listed with the reason. Browsers are only
+  cleaned while they are closed, always with a backup first and with “Undo”.
 
 ![Comparison result](docs/bilder/5-ergebnis-en.png)
 
@@ -67,6 +68,7 @@ there (GTK 4, libadwaita, PyGObject, requests, zxcvbn, Bitwarden CLI).
 ```sh
 sudo pacman -S bitwarden-cli python-zxcvbn      # once; GTK 4, libadwaita, PyGObject, requests come with GNOME
 sudo pacman -S python-pykeepass                 # only for KeePass files
+sudo pacman -S pcsclite ccid && sudo systemctl enable --now pcscd.socket   # only for a USB key
 ./install.sh                                    # no sudo: ~/.local/bin/tresorwart + app menu entry
 ```
 
@@ -100,6 +102,12 @@ KeePassXC or a sync changes it. Recycle bin and templates are not counted. Field
 (KeePassXC and KeePass 2) and KeePassXC passkeys are recognised. Files with YubiKey challenge-response
 are not supported yet.
 
+**USB key (experimental):** a Nitrokey 3 or YubiKey 5 can open the app by being plugged in, without a touch
+or PIN; removing it locks the app. Turn it on when unlocking. The master password is then stored encrypted
+on this computer, and whoever holds both the computer and the key can open the vault. The master password
+always keeps working. A YubiKey needs slot 2 set up once:
+`ykman otp chalresp --generate 2`. Not yet tested with real hardware.
+
 ## Verify a download
 
 Each release on GitHub carries a wheel, the source archive and `SHA256SUMS`. GitHub Actions builds
@@ -107,11 +115,11 @@ them from the tagged commit twice and only publishes if both builds are byte-ide
 signs a build provenance attestation (who built what from which commit). To check a download:
 
 ```sh
-gh release download v0.4.0 -R Styx85/tresorwart
+gh release download v0.4.1 -R Styx85/tresorwart
 sha256sum -c SHA256SUMS
-gh attestation verify tresorwart-0.4.0-py3-none-any.whl -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.1-py3-none-any.whl -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
-gh attestation verify tresorwart-0.4.0.tar.gz -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.1.tar.gz -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
 ```
 
@@ -120,7 +128,7 @@ the pinned tools with `pip install --require-hashes --no-deps -r build-requireme
 `./paket-bauen.sh` – it builds twice and prints the same `SHA256SUMS`. Releases are built on Ubuntu
 24.04 with Python 3.13; another Python or zlib build (e.g. zlib-ng) can compress the wheel differently.
 
-The wheel works with `pipx install --system-site-packages tresorwart-0.4.0-py3-none-any.whl` (GTK,
+The wheel works with `pipx install --system-site-packages tresorwart-0.4.1-py3-none-any.whl` (GTK,
 libadwaita and PyGObject come from the system); `./install.sh` from a checkout remains the easiest way
 to get the app menu entry.
 

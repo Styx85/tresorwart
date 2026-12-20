@@ -1,0 +1,104 @@
+"""Ein Nebenspeicher Schritt für Schritt aufgeräumt: was fehlt im Haupttresor, was ist dort neuer,
+was steht doppelt und kann weg – und was bleibt warum stehen. Reine Logik ohne GTK.
+EN: tidy up one other store step by step: what is missing in the main vault, what is newer, what is
+duplicated and can go – and what stays and why. Pure logic, no GTK.
+
+Die Regeln „darf weg“ gelten für Anzeige und Löschen gleichermaßen; gelöscht wird trotzdem erst nach
+frischem Einlesen (bereinigen.py)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from tresorwart import abgleich, domains
+
+# Gründe, warum etwas stehen bleibt
+IGNORIERT, OHNE_ADRESSE, MEHRDEUTIG, GESCHUETZT, UNKLAR, UEBERHOLT, NUR_IMPORT = (
+    "ignoriert", "ohne_adresse", "mehrdeutig", "geschuetzt", "unklar", "ueberholt", "nur_import")
+# davon: hier liegt womöglich noch etwas, das der Haupttresor nicht hat
+KLAEREN = (MEHRDEUTIG, UNKLAR, UEBERHOLT, NUR_IMPORT)
+
+
+def gleich_darf_weg(host: str | None, benutzer: str, tresor: list) -> bool:
+    """Gleiches Passwort. Ohne Benutzer nur, wenn ein Tresor-Eintrag genau diese Adresse hat."""
+    return bool(benutzer.strip()) or not host or any(host in e.hosts for e in tresor)
+
+
+def veraltet_darf_weg(host: str | None, benutzer: str, geaendert, tresor: list) -> bool:
+    """Anderes Passwort: gleicher Benutzer, gleiche Adresse (nicht nur Domain), Tresor eindeutig jünger
+    (ein bloßes Anlagedatum zählt nicht: nach einem Import ist das nur der Importtag)."""
+    wer = benutzer.strip().casefold()
+    return bool(wer and host and geaendert) and any(
+        e.benutzer.strip().casefold() == wer and host in e.hosts and e.pw_datum_belegt and e.pw_geaendert
+        and e.pw_geaendert > geaendert
+        for e in tresor)
+
+
+@dataclass
+class Plan:
+    fehlt: list = field(default_factory=list)                         # Funde: übernehmen
+    neuer: list = field(default_factory=list)                         # Funde: Passwort übernehmen
+    doppelt: list[tuple] = field(default_factory=list)                # (Fund, ref): kann weg
+    veraltet: list[tuple] = field(default_factory=list)               # (Fund, ref): kann auf Wunsch weg
+    bleibt: dict[str, int] = field(default_factory=dict)              # Grund → Anzahl Einträge
+
+    @property
+    def offen(self) -> bool:
+        return bool(self.fehlt or self.neuer or self.doppelt or self.veraltet)
+
+    @property
+    def zu_klaeren(self) -> int:
+        return sum(self.bleibt.get(g, 0) for g in KLAEREN)
+
+    @property
+    def leer(self) -> bool:
+        return not (self.offen or self.bleibt)
+
+
+def planen(schluessel: str, funde: list, eintraege: list, ignoriert, geblieben=frozenset()) -> Plan:
+    """schluessel: Quelle.schluessel; ignoriert(fund) → bool; geblieben: (schluessel, ref), die beim
+    letzten Löschen nach der strengen Prüfung stehen geblieben sind."""
+    nach_id = {e.id: e for e in eintraege}
+    neuer = [f for f in funde if f.kategorie == abgleich.NEUER]
+    p = Plan()
+
+    def bleibt(grund: str, n: int):
+        p.bleibt[grund] = p.bleibt.get(grund, 0) + n
+
+    for f in funde:
+        refs = [r for k, r in f.fundstellen if k == schluessel]
+        if not refs:
+            continue
+        if f.kategorie != abgleich.GLEICH and f.kategorie != abgleich.OHNE_ADRESSE and ignoriert(f):
+            bleibt(IGNORIERT, len(refs))
+        elif f.kategorie == abgleich.OHNE_ADRESSE:
+            bleibt(OHNE_ADRESSE, len(refs))
+        elif f.kategorie == abgleich.FEHLT:
+            p.fehlt.append(f)
+        elif f.kategorie == abgleich.NEUER:
+            da = [nach_id[i] for i in f.tresor_ids if i in nach_id]      # zusammengeführte zählen nicht mehr
+            e = da[0] if len(da) == 1 else None
+            if e is None or e.geteilt:
+                bleibt(MEHRDEUTIG, len(refs))
+            elif abgleich.juengere(f, neuer, ignoriert):
+                bleibt(UEBERHOLT, len(refs))      # sonst käme ein älteres Passwort über das aktuelle
+            elif not f.datum_belegt:
+                bleibt(NUR_IMPORT, len(refs))     # womöglich alt und nur kürzlich importiert: einzeln entscheiden
+            else:
+                p.neuer.append(f)
+        else:
+            tresor = [nach_id[i] for i in f.tresor_ids if i in nach_id]
+            host = domains.host_aus_uri(f.uri)
+            # gerade erst übernommen und noch nicht neu eingelesen: die strenge Prüfung kommt beim Löschen
+            if f.kategorie == abgleich.GLEICH:
+                ziel, ok = p.doppelt, not tresor or gleich_darf_weg(host, f.benutzer, tresor)
+            else:
+                ziel, ok = p.veraltet, veraltet_darf_weg(host, f.benutzer, f.geaendert, tresor)
+            for r in refs:
+                if (schluessel, r) in f.geschuetzt:
+                    bleibt(GESCHUETZT, 1)
+                elif not ok or (schluessel, r) in geblieben:
+                    bleibt(UNKLAR, 1)
+                else:
+                    ziel.append((f, r))
+    return p

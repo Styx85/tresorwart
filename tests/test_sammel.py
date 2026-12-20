@@ -45,7 +45,7 @@ def eintrag(i, geteilt=False):
 
 def fund(ref, kat=abgleich.NEUER, ids=("e1",), geaendert=T2):
     return abgleich.Fund(kat, "example.com", "https://example.com", "max", "B", 4, geaendert,
-                         tresor_ids=list(ids), fundstellen=[("ff", ref)])
+                         tresor_ids=list(ids), fundstellen=[("ff", ref)], datum_belegt=True)
 
 
 class _Seite(AbgleichSeite):
@@ -58,12 +58,15 @@ def seite(eintraege):
     s.f = SimpleNamespace(eintraege=eintraege, profil=SimpleNamespace(art="bitwarden", titel="Tresor"),
                           demo=False, _uebersprungen=0, _toast=lambda t: s.toasts.append(t))
     s.toasts, s.quellen, s.mit_hp, s.auswahl, s._sammel_knoepfe = [], [q], set(), {}, {}
-    s.schreibt, s.allgemein = False, SimpleNamespace(ignoriert=[], ignorier_schluessel=lambda t: "ign:" + t)
+    s.ergebnis = None
+    s.schreibt, s.allgemein = False, SimpleNamespace(ignoriert=[], ignorier_schluessel=lambda t: "ign:" + t,
+                                                     pw_daten_merken=lambda d: s.gemerkt.extend(d))
+    s.gemerkt, s._da = [], (None, set())
     s._ziel = lambda: z
     s.dialog = []
     s._bestaetigen = lambda titel, text, pwq, los, knopf, ft="": (s.dialog.append(text), los({}))
-    s._ausfuehren = lambda ziel, arbeit, erledigt, wiederholen, rueck=None: erledigt(arbeit(SimpleNamespace(
-        pruefen=lambda: None)))
+    s._ausfuehren = lambda ziel, arbeit, erledigt, wiederholen, rueck=None, gesamt=0, titel="": erledigt(
+        arbeit(SimpleNamespace(pruefen=lambda: None, schritt=lambda: None)))
     return s, q, z
 
 
@@ -90,7 +93,7 @@ def test_haken_und_auswahl():
 
 
 def test_nicht_sammelbar():
-    s, q, z = seite([eintrag("e1")])
+    s, q, z = seite([eintrag("e1"), eintrag("e2")])
     assert not s._sammelbar(fund("r", kat=abgleich.ABWEICHEND))
     assert not s._sammelbar(fund("r", ids=("e1", "e2")))              # mehrere Ziele: erst Dubletten
     assert s._sammelbar(fund("r", kat=abgleich.FEHLT, ids=()))
@@ -113,3 +116,39 @@ def test_lokaler_tresor_hoechstens_journal_laenge(monkeypatch):
     s._sync_warnung = lambda: ""
     s._sammeln(abgleich.NEUER, [fund(f"r{i}", ids=(f"e{i}",)) for i in range(4)])
     assert len(z.ersetzt) == 2 and "2 weitere" in s.dialog[0]
+
+
+def test_aelteres_aus_zweitem_speicher_ueberschreibt_nie_das_juengere():
+    s, q, z = seite([eintrag("e1")])
+    jung, alt = fund("jung"), fund("alt", geaendert=T1.replace(month=3))
+    jung.pw_sha1, alt.pw_sha1 = "J", "A"
+    s.ergebnis = abgleich.Ergebnis([jung, alt], [])
+    s._sammeln(abgleich.NEUER, [alt])                     # einzeln
+    assert z.ersetzt == [] and "noch jüngeres" in s.toasts[-1]
+    s._sammeln(abgleich.NEUER, [alt, fund("r2", ids=("weg",))])     # gesammelt, das jüngere nicht dabei
+    assert z.ersetzt == []
+    s._sammeln(abgleich.NEUER, [jung])
+    assert z.ersetzt == [("e1", "pw-jung")]
+    assert ("e1", "J", jung.geaendert, True) in s.gemerkt
+
+
+def test_juengeres_ohne_quelle_sperrt_auch_das_aeltere():
+    s, q, z = seite([eintrag("e1"), eintrag("e2")])
+    jung, alt = fund("jung"), fund("alt", geaendert=T1.replace(month=3))
+    jung.pw_sha1, alt.pw_sha1 = "J", "A"
+    jung.fundstellen = [("weg", "jung")]                  # Speicher nicht mehr da
+    zwei = fund("r2", ids=("e2",))
+    s.ergebnis = abgleich.Ergebnis([jung, alt, zwei], [])
+    s._sammeln(abgleich.NEUER, [jung, alt, zwei])
+    assert z.ersetzt == [("e2", "pw-r2")]
+
+
+def test_blosses_importdatum_ersetzt_nie_gesammelt():
+    s, q, z = seite([eintrag("e1"), eintrag("e2")])
+    f, zwei = fund("r1"), fund("r2", ids=("e2",))
+    f.datum_belegt = False
+    assert not s._sammelbar(f)
+    s.ersetzen_mehrere_fragen([f, zwei])
+    assert z.ersetzt == [("e2", "pw-r2")]
+    s.ersetzen_fragen(f)                                  # einzeln geht es, mit Hinweis
+    assert "Tag eines Imports" in s.dialog[-1] and ("e1", "B", f.geaendert, False) in s.gemerkt

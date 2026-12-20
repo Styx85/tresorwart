@@ -142,6 +142,11 @@ class Profil:
         return _daten_basis() / self.name
 
     @property
+    def stick_datei(self) -> Path:
+        """Mit dem USB-Schlüssel versiegeltes Hauptpasswort (nur vorhanden, wenn eingerichtet)."""
+        return self.datenverzeichnis / "stick.json"
+
+    @property
     def bw_verzeichnis(self) -> Path:
         # TRESORWART_BW_DATEN: nur für Entwicklung/Testumgebung (nur zusammen mit --profil)
         if _ENTWICKLUNG and os.environ.get("TRESORWART_BW_DATEN"):
@@ -368,14 +373,18 @@ def _installationsschluessel(fluechtig: bool = False) -> bytes:
     return roh
 
 
+def _alter_schluessel(key: bytes, ziel, sha1: str) -> tuple[str, str]:
+    """(Schlüssel aus Eintrags-ID oder Host + Benutzer, 12-Bit-Marke des Passworts)"""
+    import hashlib
+    import hmac
+    text = f"alter|id|{ziel}" if isinstance(ziel, str) else f"alter|host|{ziel[0]}|{ziel[1].strip().casefold()}"
+    return (hmac.new(key, text.encode(), hashlib.sha256).hexdigest()[:32],
+            hmac.new(key, f"{text}|{sha1}".encode(), hashlib.sha256).hexdigest()[:3])
+
+
 # ----------------------------------------------------------------- Überführung
-# Umgang mit übernommenen Einträgen im Nebenspeicher
-UMGANG_STEHEN, UMGANG_MARKIEREN, UMGANG_LOESCHEN = "stehen", "markieren", "loeschen"
-UMGANG_TEXT = {
-    UMGANG_STEHEN: tr("Stehen lassen"),
-    UMGANG_MARKIEREN: tr("Markieren (in Gruppe verschieben)"),
-    UMGANG_LOESCHEN: tr("Löschen (bereinigen)"),
-}
+# Was beim Aufräumen mit doppelten Einträgen im Nebenspeicher passiert (Markieren nur KeePass)
+UMGANG_MARKIEREN, UMGANG_LOESCHEN = "markieren", "loeschen"
 # Übersetzer: Name der KeePass-Gruppe für übernommene Einträge
 STANDARD_GRUPPE = tr("In Tresor übernommen")
 
@@ -383,7 +392,6 @@ STANDARD_GRUPPE = tr("In Tresor übernommen")
 @dataclass
 class Nebenspeicher:
     """Einstellung je Nebenspeicher (Schlüssel = Quelle.schluessel)."""
-    umgang: str = UMGANG_STEHEN
     gruppe: str = STANDARD_GRUPPE      # nur KeePass: Zielgruppe fürs Markieren
 
 
@@ -395,6 +403,10 @@ class Allgemein:
     nebenspeicher: dict[str, dict] = field(default_factory=dict)
     ignoriert: list[str] = field(default_factory=list)      # HMAC-Prüfwerte, siehe ignorier_schluessel
     ordner_regeln: list[dict] = field(default_factory=list)  # [{ordner, muster}], leer = Grundauswahl
+    # Wie alt ein übernommenes Passwort wirklich ist: der Tresor kennt nur den Tag der Übernahme, und damit gälte
+    # ein aktuelleres Passwort aus einem weiteren Speicher als „veraltet“. Siehe pw_daten_merken
+    # EN: true age of imported passwords; the vault only knows the import date
+    alter: dict[str, list[str]] = field(default_factory=dict)
     fluechtig: bool = field(default=False, repr=False, compare=False)   # Demo: nie speichern
 
     @staticmethod
@@ -416,6 +428,8 @@ class Allgemein:
             a.ignoriert = []
         if not isinstance(a.ordner_regeln, list):
             a.ordner_regeln = []
+        if not isinstance(a.alter, dict):
+            a.alter = {}
         return a
 
     def speichern(self) -> None:
@@ -432,12 +446,64 @@ class Allgemein:
         import hmac
         return hmac.new(_installationsschluessel(self.fluechtig), text.encode(), hashlib.sha256).hexdigest()[:32]
 
+    def pw_daten_merken(self, daten: list[tuple]) -> None:
+        """daten: (Ziel, Prüfwert, Datum oder None, belegt); Ziel = Eintrags-ID oder (Host, Benutzer).
+        Vor dem Schreiben aufrufen, damit auch ein Abbruch nichts verliert. Je Ziel die letzten vier
+        (kommen auf einmal mehr, etwa beim Zusammenführen, dann alle). „!“ = belegt, „~“ = nicht belegt.
+        Vom Passwort steht nur eine 12-Bit-Marke in der Datei: genug, um zu erkennen, ob es noch dasselbe
+        ist; wer die Datei kopiert, kann damit Vermutungen nur grob aussieben.
+        EN: only a 12-bit tag of the password is stored – enough to notice a change, of little use for guessing."""
+        alter = {k: list(v) for k, v in self.alter.items() if isinstance(v, list)}
+        key = _installationsschluessel(self.fluechtig)
+        neue: dict[str, int] = {}
+        for ziel, sha1, datum, belegt in daten:
+            if not sha1:
+                continue
+            k, marke = _alter_schluessel(key, ziel, sha1)
+            wert = f"{marke}{'!' if belegt and datum else '~'}{datum.isoformat() if datum else ''}"
+            neue[k] = neue.get(k, 0) + 1
+            alter[k] = [x for x in alter.get(k, []) if str(x)[:3] != marke][-max(3, neue[k] - 1):] + [wert]
+        vorher, self.alter = self.alter, alter
+        try:
+            self.speichern()
+        except OSError:
+            self.alter = vorher
+            raise
+
+    def pw_daten_anwenden(self, eintraege: list) -> None:
+        """Trägt das wirkliche Passwortdatum ein, solange der Eintrag noch das übernommene Passwort hat."""
+        from datetime import datetime, timezone
+        daten = self.alter            # wird nie verändert, nur ersetzt (siehe oben)
+        if not daten:
+            return
+        key = _installationsschluessel(self.fluechtig)
+
+        def wert(ziel, sha1) -> str | None:
+            k, marke = _alter_schluessel(key, ziel, sha1)
+            liste = daten.get(k)
+            return next((str(x)[3:] for x in liste if str(x)[:3] == marke), None) if isinstance(liste, list) else None
+        for e in eintraege:
+            if not e.pw_sha1:
+                continue
+            w = wert(e.id, e.pw_sha1)
+            for h in e.hosts if w is None else []:
+                w = wert((h, e.benutzer), e.pw_sha1)
+                if w is not None:
+                    break
+            if w is None:
+                continue
+            # ohne (lesbares) Datum: das des Tresors bleibt stehen, gilt aber als nicht belegt
+            e.pw_datum_belegt = False
+            try:
+                d = datetime.fromisoformat(w[1:])
+            except ValueError:
+                continue
+            e.pw_geaendert = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            e.pw_datum_belegt = w.startswith("!")
+
     def neben(self, schluessel: str) -> Nebenspeicher:
         roh = self.nebenspeicher.get(schluessel) or {}
-        n = Nebenspeicher(**{k: v for k, v in roh.items() if k in Nebenspeicher.__dataclass_fields__})
-        if n.umgang not in UMGANG_TEXT:
-            n.umgang = UMGANG_STEHEN
-        return n
+        return Nebenspeicher(**{k: v for k, v in roh.items() if k in Nebenspeicher.__dataclass_fields__})
 
     def neben_setzen(self, schluessel: str, n: Nebenspeicher) -> None:
         self.nebenspeicher[schluessel] = asdict(n)

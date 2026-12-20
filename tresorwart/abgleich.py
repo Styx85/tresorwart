@@ -50,6 +50,7 @@ class Fund:
     fundstellen: list[tuple[str, str]] = field(default_factory=list)   # (Quelle.schluessel, ref)
     geschuetzt: set[tuple[str, str]] = field(default_factory=set)      # nie bereinigen
     gruppen: dict[tuple[str, str], str] = field(default_factory=dict)  # KeePass-Gruppe je Fundstelle
+    datum_belegt: bool = False                              # siehe FremdEintrag.datum_belegt
 
     @property
     def schluessel(self) -> str:
@@ -97,12 +98,38 @@ def _kategorie(fe: FremdEintrag, passende: list[Eintrag]) -> str:
         return OHNE_ADRESSE
     if not passende:
         return FEHLT
-    if any(e.pw_sha1 == fe.pw_sha1 for e in passende):
+    return _gegen_tresor(fe, passende)
+
+
+def _gegen_tresor(f, passende: list[Eintrag]) -> str:
+    """f: FremdEintrag oder Fund"""
+    if any(e.pw_sha1 == f.pw_sha1 for e in passende):
         return GLEICH
     tresor_zeit = max((e.pw_geaendert for e in passende if e.pw_geaendert), default=None)
-    if fe.geaendert and (tresor_zeit is None or fe.geaendert > tresor_zeit):
+    if f.geaendert and (tresor_zeit is None or f.geaendert > tresor_zeit):
         return NEUER
     return ABWEICHEND
+
+
+def nachziehen(funde: list[Fund], tresor: list[Eintrag]) -> None:
+    """Nach Änderungen im Tresor neu einstufen: Wurde ein Passwort aus Speicher A übernommen, ist der Fund
+    aus Speicher B für denselben Eintrag nicht mehr „neuer“ bzw. „gleich“.
+    EN: re-classify after the vault changed: once store A's password was imported, store B's find for the
+    same entry is no longer "newer" or "same"."""
+    nach_id = {e.id: e for e in tresor}
+    for f in funde:
+        passende = [nach_id[i] for i in f.tresor_ids if i in nach_id]
+        if f.kategorie in (NEUER, ABWEICHEND, GLEICH) and passende:
+            f.kategorie = _gegen_tresor(f, passende)
+
+
+def juengere(fund: Fund, funde: list[Fund], ignoriert=lambda _f: False) -> list[Fund]:
+    """Funde (aus allen Speichern) für denselben Tresor-Eintrag mit noch jüngerem, anderem Passwort.
+    Ein bloßes Importdatum zählt nicht, sonst verdrängte ein frisch importiertes altes Passwort das richtige."""
+    ids = set(fund.tresor_ids)
+    return [x for x in funde if x is not fund and x.kategorie == NEUER and x.datum_belegt and x.pw_sha1 != fund.pw_sha1
+            and ids & set(x.tresor_ids) and x.geaendert and (fund.geaendert is None or x.geaendert > fund.geaendert)
+            and not ignoriert(x)]
 
 
 def dubletten(tresor: list[Eintrag]) -> list[Dublette]:
@@ -179,12 +206,12 @@ def abgleichen(tresor: list[Eintrag], fremd: list[FremdEintrag]) -> Ergebnis:
         passende = _passende(fe, nach_domain)
         kat = _kategorie(fe, passende)
         f = Fund(kat, fe.anzeige, fe.uri, fe.benutzer, fe.pw_sha1, fe.staerke, fe.geaendert,
-                 tresor_ids=[e.id for e in passende], name=fe.name)
+                 tresor_ids=[e.id for e in passende], name=fe.name, datum_belegt=fe.datum_belegt)
         alt = funde.get(f.schluessel)
         if alt is None:
             funde[f.schluessel] = alt = f
         elif fe.geaendert and (alt.geaendert is None or fe.geaendert > alt.geaendert):
-            alt.geaendert = fe.geaendert
+            alt.geaendert, alt.datum_belegt = fe.geaendert, fe.datum_belegt
         if fe.quelle not in alt.quellen:
             alt.quellen.append(fe.quelle)
         if fe.quelle_id and (fe.quelle_id, fe.ref) not in alt.fundstellen:

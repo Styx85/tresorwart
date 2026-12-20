@@ -142,3 +142,31 @@ def test_umgebung_ohne_geerbte_node_einstellungen(tmp_path, monkeypatch):
     env = BwClient(tmp_path / "bw")._umgebung()
     assert "NODE_TLS_REJECT_UNAUTHORIZED" not in env and "NODE_EXTRA_CA_CERTS" not in env
     assert "BW_SESSION" not in env and env["BW_NOINTERACTION"] == "true"
+
+
+def test_kurz_unbekannte_eintraege_werden_nachgefragt(tmp_path, monkeypatch):
+    """bw serve kennt direkt nach einem Sync seine Einträge kurz nicht."""
+    from tresorwart import bwclient
+    monkeypatch.setattr(bwclient, "NACHFRAGE_PAUSE_S", 0)
+    c = BwClient(tmp_path / "d", bw_pfad=FAKE)
+    antworten, n = [], [0]
+
+    def einmal(methode, pfad, koerper, zeit):
+        n[0] += 1
+        a = antworten.pop(0) if antworten else BwFehler("Not found.")
+        if isinstance(a, Exception):
+            raise a
+        return a
+    c._anfrage_einmal = einmal
+    antworten[:] = [BwFehler("Not found."), BwFehler("Not found."), {"id": "x"}]
+    assert c._anfrage("POST", "/restore/item/x") == {"id": "x"} and n[0] == 3
+    n[0] = 0
+    with pytest.raises(BwFehler):                                 # wirklich weg: Schluss nach den Nachfragen
+        c._anfrage("GET", "/object/item/y")
+    assert n[0] == bwclient.NACHFRAGEN + 1
+    n[0], antworten[:] = 0, [BwFehler("out of date")]
+    with pytest.raises(BwFehler):                                 # andere Fehler nie wiederholen
+        c._anfrage("PUT", "/object/item/y")
+    assert n[0] == 1
+    antworten[:] = [{"data": []}, {"data": [{"id": "a", "folderId": None}]}, {"data": []}]
+    assert [e["id"] for e in c.eintraege()] == ["a"]

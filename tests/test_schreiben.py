@@ -454,6 +454,104 @@ def test_bitwarden_konflikte_und_wahl():
     assert it["folderId"] == "f-b" and it["reprompt"] == 1
 
 
+
+def test_dubletten_sammeln_ohne_frischen_stand_nichts_anfassen():
+    """Löschen prüft keinen Stand: ohne Sync könnte ein anderswo geändertes Passwort im Papierkorb landen."""
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    u = schreiben.Uebernahme("S", "a", "p", ["https://s.test"], "", "")
+    g = [z.uebernehmen(u).neu_id for _ in range(2)]
+    echt = bw._anfrage
+
+    def anfrage(m, pfad, koerper=None, zeit=120):
+        r = echt(m, pfad, koerper, zeit)
+        if pfad == "/sync":                                     # erst der Sync bringt die Änderung vom Handy
+            bw.items[g[1]]["login"]["password"] = "NEU"
+        return r
+    bw._anfrage = anfrage
+    fertig, weg = [], []
+    z.zusammenfuehren_viele([g], lambda: None, fertig, weg)
+    assert not fertig and weg == [0] and len(bw.items) == 2
+    bw.sync_fehler = True
+    with pytest.raises(BwFehler):
+        z.zusammenfuehren_viele([g], lambda: None, fertig, weg)
+    assert len(bw.items) == 2 and not bw.papierkorb and not z._sammeln
+
+
+def test_leere_ordner_glaubt_kurz_leerer_liste_nicht():
+    """bw serve liefert direkt nach dem Sync kurz leere Listen – kein Ordner darf deshalb leer aussehen."""
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    z.uebernehmen(schreiben.Uebernahme("S", "a", "p", ["https://s.test"], "", ""), ordner_id="f-a")
+    echt, offen = bw._anfrage, [0]
+
+    def anfrage(m, pfad, koerper=None, zeit=120):
+        if pfad == "/sync":
+            offen[0] = 6                                         # mehr als eine Leserunde lang leer
+        elif pfad.startswith("/list/object/items") and offen[0]:
+            offen[0] -= 1
+            return {"data": []}
+        return echt(m, pfad, koerper, zeit)
+    bw._anfrage = anfrage
+    assert [n for _, n in z.leere_ordner()] == ["Alt"]
+
+
+def test_leere_ordner_nie_wenn_bw_gar_keine_eintraege_liefert(monkeypatch):
+    monkeypatch.setattr(schreiben, "LESE_PAUSE_S", 0)
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    assert len(z.leere_ordner()) == 2                            # wirklich leerer Tresor
+    z.eintraege_erwartet = True                                  # die App zeigt aber Einträge
+    with pytest.raises(BwFehler):
+        z.leere_ordner_loeschen(["f-a", "f-b"])
+    assert len(bw.ordner) == 2
+
+
+def test_ordner_abbruch_meldet_wie_viele():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    ids = [z.uebernehmen(schreiben.Uebernahme(f"S{n}", "a", "p", [f"https://s{n}.test"], "", "")).neu_id for n in range(3)]
+    abbruch = fremdquellen.Abbruch()
+    abbruch.bei_schritt = lambda nr: abbruch.abbrechen() if nr == 2 else None
+    with pytest.raises(fremdquellen.QuelleFehler):
+        z.ordner_zuordnen(dict.fromkeys(ids, "Bank"), pruefen=abbruch.schritt)
+    assert z.letzte.text.startswith("2 ") and "verschoben" in z.letzte.text
+
+
+def test_dubletten_sammeln_synct_selten():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    paare = []
+    for n in range(4):
+        u = schreiben.Uebernahme(f"Seite {n}", "a", f"pw{n}", [f"https://s{n}.test"], "", "")
+        paare.append([z.uebernehmen(u).neu_id for _ in range(2)])
+    bw.items[paare[1][1]]["notes"] = "x"
+    bw.items[paare[1][0]]["notes"] = "y"                       # Abweichung → übersprungen
+    bw.aufrufe.clear()
+    abbruch, nummern, fertig, weg = fremdquellen.Abbruch(), [], [], []
+    abbruch.bei_schritt = nummern.append
+    z.zusammenfuehren_viele(paare, abbruch.schritt, fertig, weg)
+    assert nummern == [1, 2, 3, 4] and len(fertig) == 3 and weg == [1]
+    assert bw.aufrufe.count(("POST", "/sync")) == 2                # vorab (Pflicht) und am Ende
+    assert bw.aufrufe[0] == bw.aufrufe[-1] == ("POST", "/sync")
+    assert len(bw.items) == 5 and len(bw.papierkorb) == 3
+    z.rueckgaengig(fertig)                                      # danach wieder mit Sync je Schritt
+    assert len(bw.items) == 8 and not bw.papierkorb
+
+
+def test_dubletten_sammeln_abbrechen_behaelt_fertiges():
+    bw = FakeBw()
+    z = schreiben.Schreiber(bw)
+    paare = [[z.uebernehmen(schreiben.Uebernahme(f"S{n}", "a", "p", [f"https://s{n}.test"], "", "")).neu_id
+              for _ in range(2)] for n in range(3)]
+    bw.aufrufe.clear()
+    abbruch, fertig, weg = fremdquellen.Abbruch(), [], []
+    abbruch.bei_schritt = lambda nr: abbruch.abbrechen() if nr == 2 else None      # das zweite läuft noch fertig
+    with pytest.raises(fremdquellen.QuelleFehler):
+        z.zusammenfuehren_viele(paare, abbruch.schritt, fertig, weg)
+    assert len(fertig) == 2 and len(bw.papierkorb) == 2 and not z._sammeln
+    assert bw.aufrufe[-1] == ("POST", "/sync")
+
 def test_keepass_konflikte_und_wahl(kdbx):
     c, a_id, b_id = kdbx
     z = schreiben.ziel_fuer(c)

@@ -52,6 +52,9 @@ class FremdEintrag:
     quelle_id: str = ""         # Quelle.schluessel – zum erneuten Lesen/Bereinigen
     ref: str = ""               # Kennung in der Quelle (Firefox-guid, Chromium-Zeile, Objektpfad, UUID)
     gruppe: str = ""            # KeePass: Gruppe des Eintrags
+    # True: das Datum stammt sehr wahrscheinlich von einer Passwortänderung. False: womöglich nur Anlage, Import oder eine
+    # andere Bearbeitung – das Passwort kann dann viel älter sein (EN: date may just be the import date)
+    datum_belegt: bool = False
     loeschbar: bool = True      # False: darf beim Bereinigen nie gelöscht werden (Programm-Zugangsdaten)
 
     @cached_property
@@ -107,6 +110,8 @@ class Abbruch:
         self._sperre = threading.Lock()
         self._prozess = None
         self._bei_abbruch: list = []
+        self.bei_schritt = None           # Fortschritt: bei_schritt(Nummer), läuft im Arbeitsfaden
+        self._schritte = 0
         try:
             from gi.repository import Gio
             self.cancellable = Gio.Cancellable()
@@ -120,6 +125,13 @@ class Abbruch:
     def pruefen(self):
         if self.abgebrochen:
             raise QuelleFehler(tr("abgebrochen"))
+
+    def schritt(self):
+        """Vor jedem Teil einer Sammelaktion: abbrechbar, und der Fortschritt zählt weiter."""
+        self.pruefen()
+        self._schritte += 1
+        if self.bei_schritt is not None:
+            self.bei_schritt(self._schritte)
 
     def prozess_setzen(self, p):
         with self._sperre:
@@ -439,6 +451,8 @@ def items_zu_eintraegen(quelle: Quelle, items: list[dict], staerke_fn) -> list[F
                                 _datum(login.get("passwordRevisionDate")) or _datum(it.get("revisionDate")),
                                 staerke_fn, name=it.get("name") or "", quelle_id=quelle.schluessel,
                                 ref=it.get("id") or ""))
+            out[-1].datum_belegt = (_datum(login.get("passwordRevisionDate")) is not None
+                                    and login.get("_datum_belegt", True))
             out[-1].gruppe = it.get("_gruppe") or ""
             out[-1].loeschbar = not it.get("organizationId")     # geteilte Einträge nie anfassen
     finally:
@@ -516,7 +530,8 @@ def firefox_lesen(quelle: Quelle, hauptpasswort: str | None, abbruch: Abbruch | 
         out.append(FremdEintrag(quelle=quelle.name, uri=e.get("uri") or "", benutzer=e.get("benutzer") or "",
                                 pw_sha1=e.get("sha1"), staerke=e.get("staerke"),
                                 geaendert=datetime.fromtimestamp(t / 1000, timezone.utc) if t else None,
-                                quelle_id=quelle.schluessel, ref=e.get("ref") or ""))
+                                quelle_id=quelle.schluessel, ref=e.get("ref") or "",
+                                datum_belegt=bool(e.get("belegt"))))
     if daten.get("unlesbar"):
         n = daten["unlesbar"]
         quelle.extra["hinweis"] = ntr("{n} nicht entschlüsselbar", "{n} nicht entschlüsselbar", n).format(n=n)
@@ -668,8 +683,8 @@ def _chromium_v11_passwort(app: str, cancellable=None) -> bytes | None:
 
 def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None = None,
                     dateien=("Login Data", "Login Data For Account")):
-    """Alle Zugänge entschlüsselt: [(uri, benutzer, passwort, geändert, ref)], Anzahl unlesbar,
-    Grund. Der Aufrufer muss die Liste nach Gebrauch leeren."""
+    """Alle Zugänge entschlüsselt: [(uri, benutzer, passwort, geändert, ref, Datum belegt)], Anzahl
+    unlesbar, Grund. Der Aufrufer muss die Liste nach Gebrauch leeren."""
     abbruch = abbruch or Abbruch()
     if v11_passwort is None:
         def v11_passwort(app):
@@ -719,7 +734,9 @@ def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None =
         if pw is None:
             unlesbar += 1
             continue
-        out.append((uri, benutzer, pw, _webkit_zeit(geaendert) or _webkit_zeit(angelegt), ref))
+        out.append((uri, benutzer, pw, _webkit_zeit(geaendert) or _webkit_zeit(angelegt), ref,
+                    # beim Import sind beide Zeiten gleich; eine Minute Luft
+                    bool(geaendert and angelegt and geaendert - angelegt > 60_000_000)))
         pw = None  # noqa: F841
     zeilen.clear()
     grund = _GRUND_OHNE_SCHLUESSEL if ohne_v11 else _GRUND_UNLESBAR
@@ -733,8 +750,11 @@ def chromium_lesen(quelle: Quelle, staerke_fn, v11_passwort=None,
                    abbruch: Abbruch | None = None) -> list[FremdEintrag]:
     zeilen, unlesbar, grund = chromium_zeilen(quelle, v11_passwort, abbruch)
     try:
-        out = [_eintrag(quelle.name, uri, benutzer, pw, geaendert, staerke_fn, quelle_id=quelle.schluessel, ref=ref)
-               for uri, benutzer, pw, geaendert, ref in zeilen]
+        out = []
+        for uri, benutzer, pw, geaendert, ref, belegt in zeilen:
+            out.append(_eintrag(quelle.name, uri, benutzer, pw, geaendert, staerke_fn, quelle_id=quelle.schluessel,
+                                ref=ref))
+            out[-1].datum_belegt = belegt
     finally:
         zeilen.clear()
     if unlesbar:

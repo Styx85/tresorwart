@@ -17,6 +17,7 @@ import hashlib
 import os
 import tempfile
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -275,12 +276,15 @@ def _uris(liste: list[str]) -> list[dict]:
 
 
 JOURNAL_LAENGE = 20      # so viele Schritte bleiben rückgängig machbar (mit alten Passwörtern im Speicher)
+LESE_PAUSE_S = 0.2          # zwischen zwei Abfragen desselben Stands (siehe _ordner_lesen)
+SAMMEL_SYNC = 20            # Sammel-Zusammenführen: nach so vielen Konten frischen Stand holen
 
 
 class Ziel:
     """Gemeinsame Schnittstelle der Haupttresore, mit Journal für Rückgängig."""
     art = ""
     kann_zusammenfuehren = True
+    eintraege_erwartet = False     # True: der Tresor hat sicher aktive Einträge (siehe Schreiber._ordner_lesen)
     nur_zugangsdaten = False       # True: Notizen/TOTP/Zusatzfelder gehen beim Übernehmen nicht mit
 
     def __init__(self):
@@ -303,6 +307,17 @@ class Ziel:
                 alt.datei_vorher = b""
             del self._journal[:-JOURNAL_LAENGE]
         return a
+
+    def zusammenfuehren_viele(self, gruppen: list[list[str]], schritt, fertig: list, uebersprungen: list[int]) -> None:
+        """Eindeutige Dubletten gesammelt zusammenführen; gruppen = je Konto [bleibt, weg, …].
+        Füllt fertig (Aktionen) und uebersprungen (Nummern) – auch wenn unterwegs etwas scheitert.
+        EN: merge unambiguous duplicates in bulk; both lists are filled even if it fails halfway."""
+        for nr, g in enumerate(gruppen):
+            schritt()
+            try:
+                fertig.append(self.zusammenfuehren(g[0], g[1:], nur_ohne_konflikt=True))
+            except VonHandNoetig:
+                uebersprungen.append(nr)
 
     @property
     def zaehler(self) -> int:
@@ -429,15 +444,43 @@ class Schreiber(Ziel):
         super().__init__()
         self.bw = bw
         self._sync_noetig = False
+        self._sammeln = False
 
     # --------------------------------------------------------------- Grundlagen
     # bw serve liefert nach einem Schreibzugriff bis zum nächsten Sync den alten Stand aus dem
     # lokalen Zwischenspeicher – daher nach jedem Schreiben synchronisieren. Scheitert nur der
     # Sync, gilt das Schreiben trotzdem (es steht im Journal); vor dem nächsten Zugriff wird nachgeholt.
     def _vor(self) -> None:
-        if self._sync_noetig:
+        if self._sync_noetig and not self._sammeln:
             self.bw._anfrage("POST", "/sync", zeit=60)
             self._sync_noetig = False
+
+    def zusammenfuehren_viele(self, gruppen, schritt, fertig, uebersprungen) -> None:
+        """Nicht nach jedem Schreiben synchronisieren (jeder Sync liest den ganzen Tresor neu), sondern vorab,
+        alle SAMMEL_SYNC Gruppen und am Ende. Geht nur, weil kein Eintrag in zwei Gruppen steckt. Der Sync
+        vorab ist Pflicht: Löschen prüft keinen Stand, ein anderswo eben geändertes Passwort käme sonst in
+        den Papierkorb. Scheitert er, wird nichts (weiter) angefasst.
+        EN: sync up front, every SAMMEL_SYNC groups and at the end instead of after each write. The first sync
+        is mandatory: DELETE does not check revisions, so a password just changed elsewhere could be trashed."""
+        ids = [i for g in gruppen for i in g]
+        zaehler = 0
+
+        def schritt_frisch():
+            nonlocal zaehler
+            schritt()
+            if zaehler % SAMMEL_SYNC == 0:
+                self.bw._anfrage("POST", "/sync", zeit=60)
+                self._sync_noetig = False
+            zaehler += 1
+        self._sammeln = len(set(ids)) == len(ids)
+        try:
+            super().zusammenfuehren_viele(gruppen, schritt_frisch, fertig, uebersprungen)
+        finally:
+            self._sammeln = False
+            try:
+                self._vor()
+            except Exception:  # noqa: BLE001 – wird vor dem nächsten Zugriff nachgeholt
+                pass
 
     def _schreiben(self, methode: str, pfad: str, koerper: dict | None = None, sync: bool = True) -> dict:
         try:
@@ -446,7 +489,7 @@ class Schreiber(Ziel):
             if any(t in str(e).lower() for t in _VERALTET):
                 raise BwFehler(tr("Eintrag wurde inzwischen anderswo geändert – nichts verändert")) from e
             raise
-        if not sync:
+        if not sync or self._sammeln:
             self._sync_noetig = True
             return r if isinstance(r, dict) else {}
         try:
@@ -831,6 +874,8 @@ class Schreiber(Ziel):
                 a.ordner_vorher[item_id] = alt
                 a.revision[item_id] = r.get("revisionDate")
                 _vergessen(r)
+                n = len(a.ordner_vorher)            # gleich mitführen: gilt auch nach einem Abbruch
+                a.text = ntr("{n} Eintrag in Ordner verschoben", "{n} Einträge in Ordner verschoben", n).format(n=n)
         finally:
             if self._sync_noetig:
                 try:
@@ -851,10 +896,28 @@ class Schreiber(Ziel):
         """Nach einem Sync: (ID → Name, IDs mit Einträgen). Papierkorb und Archiv zählen mit – ein
         wiederhergestellter Eintrag soll seinen Ordner noch vorfinden. bw liefert beide nur auf Nachfrage
         (Archiv nur, wenn das Konto archivieren darf).
+        Direkt nach dem Sync liefert bw kurz leere Listen, dann sähe jeder Ordner leer aus: erst glauben,
+        wenn zwei Abfragen nacheinander gleich sind (ganz ohne Einträge: fünf).
         EN: after a sync; trashed and archived entries count. bw lists both only on request
-        (archived ones only if the account may archive)."""
+        (archived ones only if the account may archive). Right after the sync bw briefly returns empty
+        lists, which would make every folder look empty: trust only repeated identical answers."""
         self.bw._anfrage("POST", "/sync", zeit=60)
         self._sync_noetig = False
+        vorher, gleich = None, 0
+        for versuch in range(15):
+            if versuch:
+                time.sleep(LESE_PAUSE_S)
+            stand = self._ordner_lesen_einmal()
+            gleich = gleich + 1 if stand == vorher else 1
+            vorher = stand
+            if not stand[2] and self.eintraege_erwartet:
+                continue                        # die App zeigt Einträge, bw (noch) keine: nie „alles leer“ glauben
+            if gleich >= (2 if stand[2] else 5):
+                return stand[0], stand[1]
+        raise BwFehler(tr("Der Tresor ändert sich gerade – bitte gleich noch einmal"))
+
+    def _ordner_lesen_einmal(self) -> tuple[dict[str, str], set[str], int]:
+        """Wie _ordner_lesen, dazu die Anzahl aktiver Einträge."""
 
         def liste(pfad):
             d = self.bw._anfrage("GET", pfad).get("data")
@@ -863,13 +926,14 @@ class Schreiber(Ziel):
             return d
         pfade = {f["id"]: f.get("name") or "" for f in liste("/list/object/folders")
                  if isinstance(f, dict) and f.get("id")}
-        belegt = set()
+        belegt, aktiv = set(), 0
         for frage in ("", "?trash=true", "?archived=true", "?trash=true&archived=true"):
             for it in liste("/list/object/items" + frage):
+                aktiv += not frage
                 if it.get("folderId"):
                     belegt.add(it["folderId"])
                 _vergessen(it)
-        return pfade, belegt
+        return pfade, belegt, aktiv
 
     def leere_ordner(self) -> list[tuple[str, str]]:
         return _leere(*self._ordner_lesen())

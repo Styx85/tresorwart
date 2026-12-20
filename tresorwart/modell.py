@@ -46,6 +46,7 @@ class Eintrag:
     hat_felder: bool = False      # eigene Felder vorhanden
     hat_anhang: bool = False
     dubletten: list = field(default_factory=list)   # abgleich.Dublette, in denen der Eintrag steckt (von pruefung)
+    pw_datum_belegt: bool = True  # False: nur das Anlagedatum – bei importierten Einträgen der Tag des Imports
     ordner: str = ""             # Ordner (Bitwarden) bzw. Gruppenpfad (KeePass), „/“ getrennt
 
     @cached_property
@@ -132,6 +133,7 @@ def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
         staerke=staerke,
         pw_geaendert=_datum(login.get("passwordRevisionDate")) or _datum(item.get("creationDate"))
         or _datum(item.get("revisionDate")),
+        pw_datum_belegt=_datum(login.get("passwordRevisionDate")) is not None and login.get("_datum_belegt", True),
         hat_totp=bool(login.get("totp")),
         hat_passkey=bool(login.get("fido2Credentials")),
         geteilt=bool(item.get("organizationId")),

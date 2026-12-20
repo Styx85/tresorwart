@@ -1,6 +1,7 @@
 tresorwart/abgleich.py
 tresorwart/abgleich_seite.py
 tresorwart/app.py
+tresorwart/aufraeumen.py
 tresorwart/autosperre.py
 tresorwart/bereinigen.py
 tresorwart/bwclient.py
@@ -9,6 +10,7 @@ tresorwart/domains.py
 tresorwart/einstellungen.py
 tresorwart/fenster.py
 tresorwart/firefox_leser.py
+tresorwart/fortschritt.py
 tresorwart/fremdquellen.py
 tresorwart/hibp.py
 tresorwart/i18n.py
@@ -20,6 +22,7 @@ tresorwart/passwort.py
 tresorwart/pruefung.py
 tresorwart/schreiben.py
 tresorwart/staerke.py
+tresorwart/stick_seite.py
 tresorwart/verzeichnis.py
 tresorwart/wichtigkeit.py
 tresorwart/zwischenablage.py

@@ -51,9 +51,10 @@ und Englisch.
   Quelle gelesen. In Browser wird nur bei geschlossenem Browser geschrieben, und nur Adresse, Benutzer
   und Passwort. „Rückgängig“ geht bis zum Sperren, aber nie über Änderungen hinweg, die inzwischen
   jemand anderes gemacht hat. Gelöschtes landet im Papierkorb.
-- **Bereinigen:** Danach lassen sich die Nebenspeicher bereinigen. Was genau so im Haupttresor steht,
-  wird dort gelöscht; bei KeePass kann es stattdessen in eine frei benannte Gruppe wandern. Browser nur,
-  wenn sie geschlossen sind, immer mit Sicherung vorher und mit „Rückgängig“.
+- **Aufräumen:** Je Speicher drei Schritte: Fehlendes übernehmen, neuere Passwörter übernehmen, dann dort
+  löschen, was genau so im Haupttresor steht (auf Wunsch auch Veraltetes). Bei KeePass kann es stattdessen in
+  eine frei benannte Gruppe wandern. Was stehen bleibt, zeigt die App mit Grund. Aus Browsern wird nur
+  gelöscht, wenn sie geschlossen sind, immer mit Sicherung vorher und mit „Rückgängig“.
 
 ![Ergebnis des Abgleichs](docs/bilder/5-ergebnis-de.png)
 
@@ -69,6 +70,7 @@ Namen installieren (GTK 4, libadwaita, PyGObject, requests, zxcvbn, Bitwarden-CL
 ```sh
 sudo pacman -S bitwarden-cli python-zxcvbn      # einmalig; GTK 4, libadwaita, PyGObject, requests bringt GNOME mit
 sudo pacman -S python-pykeepass                 # nur für KeePass-Dateien
+sudo pacman -S pcsclite ccid && sudo systemctl enable --now pcscd.socket   # nur für einen USB-Schlüssel
 ./install.sh                                    # ohne sudo: ~/.local/bin/tresorwart + Eintrag im App-Menü
 ```
 
@@ -102,6 +104,12 @@ wenn KeePassXC oder ein Sync sie ändert. Papierkorb und Vorlagen zählen nicht 
 (KeePassXC und KeePass 2) und KeePassXC-Passkeys werden erkannt. Dateien mit YubiKey-Challenge-Response
 gehen noch nicht.
 
+**USB-Schlüssel (experimentell):** Ein Nitrokey 3 oder YubiKey 5 kann die App durch bloßes Einstecken
+öffnen, ohne Berühren und ohne PIN; Abziehen sperrt. Eingeschaltet wird das beim Entsperren. Das
+Hauptpasswort liegt dann verschlüsselt auf diesem Rechner, und wer Rechner und Schlüssel hat, kann den
+Tresor öffnen. Das Hauptpasswort funktioniert immer weiter. Beim YubiKey einmal Platz 2
+einrichten: `ykman otp chalresp --generate 2`. Mit echten Schlüsseln noch nicht getestet.
+
 ## Download prüfen
 
 Jedes Release auf GitHub enthält ein Wheel, das Quellarchiv und `SHA256SUMS`. GitHub Actions baut
@@ -110,11 +118,11 @@ gleich sind; dazu kommt eine signierte Herkunftsbescheinigung (wer hat was aus w
 So prüfst du einen Download:
 
 ```sh
-gh release download v0.4.0 -R Styx85/tresorwart
+gh release download v0.4.1 -R Styx85/tresorwart
 sha256sum -c SHA256SUMS
-gh attestation verify tresorwart-0.4.0-py3-none-any.whl -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.1-py3-none-any.whl -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
-gh attestation verify tresorwart-0.4.0.tar.gz -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.1.tar.gz -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
 ```
 
@@ -124,7 +132,7 @@ mit `pip install --require-hashes --no-deps -r build-requirements.txt` installie
 auf Ubuntu 24.04 mit Python 3.13; ein anderes Python oder zlib (z. B. zlib-ng) kann das Wheel anders
 komprimieren.
 
-Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.4.0-py3-none-any.whl`
+Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.4.1-py3-none-any.whl`
 installieren (GTK, libadwaita und PyGObject kommen vom System); am bequemsten bleibt `./install.sh`
 aus dem Repo, weil es auch den Eintrag im App-Menü anlegt.
 
