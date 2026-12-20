@@ -117,11 +117,11 @@ them from the tagged commit twice and only publishes if both builds are byte-ide
 signs a build provenance attestation (who built what from which commit). To check a download:
 
 ```sh
-gh release download v0.4.2 -R Styx85/tresorwart
+gh release download v0.4.3 -R Styx85/tresorwart
 sha256sum -c SHA256SUMS
-gh attestation verify tresorwart-0.4.2-py3-none-any.whl -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.3-py3-none-any.whl -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
-gh attestation verify tresorwart-0.4.2.tar.gz -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.3.tar.gz -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
 ```
 
@@ -130,7 +130,7 @@ the pinned tools with `pip install --require-hashes --no-deps -r build-requireme
 `./paket-bauen.sh` – it builds twice and prints the same `SHA256SUMS`. Releases are built on Ubuntu
 24.04 with Python 3.13; another Python or zlib build (e.g. zlib-ng) can compress the wheel differently.
 
-The wheel works with `pipx install --system-site-packages tresorwart-0.4.2-py3-none-any.whl` (GTK,
+The wheel works with `pipx install --system-site-packages tresorwart-0.4.3-py3-none-any.whl` (GTK,
 libadwaita and PyGObject come from the system); `./install.sh` from a checkout remains the easiest way
 to get the app menu entry.
 

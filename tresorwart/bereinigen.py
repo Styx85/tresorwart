@@ -106,8 +106,16 @@ def alte_sicherungen_loeschen(tage: int = SICHERUNG_TAGE) -> int:
 
 def _sicherung_schreiben(name: str, daten: bytes, stempel: str | None = None) -> str:
     alte_sicherungen_loeschen()
-    ziel = _sicherungsordner() / f"{stempel or time.strftime('%Y%m%d-%H%M%S')}-{name}"
-    fd = os.open(ziel, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    stempel = stempel or time.strftime('%Y%m%d-%H%M%S')
+    for nr in range(1, 1000):              # zwei in derselben Sekunde: -2, -3 …, nie überschreiben
+        ziel = _sicherungsordner() / (f"{stempel}-{name}" if nr == 1 else f"{stempel}-{nr}-{name}")
+        try:
+            fd = os.open(ziel, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(str(ziel))
     with os.fdopen(fd, "wb") as f:
         f.write(daten)
     return str(ziel)
@@ -222,15 +230,16 @@ def _ausdrueckliche_refs(fremd, tresor, frei: dict[str, Freigabe]) -> set[str]:
     return ok
 
 
-def _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch, ausdruecklich=None) -> set[str]:
-    ok = (_erlaubte_refs(q, fremd, tresor, refs, mit_veralteten) if ausdruecklich is None
+def _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch, ausdruecklich=None, verschieben=False) -> set[str]:
+    ok = (_erlaubte_refs(q, fremd, tresor, refs, mit_veralteten, verschieben) if ausdruecklich is None
           else _ausdrueckliche_refs(fremd, tresor, ausdruecklich) & set(refs))
     if abbruch is not None:
         abbruch.abgelehnt = set(refs) - ok
     return ok
 
 
-def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str]) -> set[str]:
+def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str],
+                   verschieben: bool = False) -> set[str]:
     """Neu verglichen: nur, was jetzt noch gleich (bzw. sicher veraltet) ist – nie geschützte
     Einträge (Programm-Zugangsdaten, geteilte Organisations-Einträge) und nie ein Eintrag, der
     selbst im Haupttresor steht. mit_veralteten: True = alle, oder nur diese refs dürfen veraltet sein."""
@@ -242,7 +251,9 @@ def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str]) -> s
         for k, ref in f.fundstellen:
             if k != q.schluessel or ref not in refs or (k, ref) in f.geschuetzt or ref in tresor_ids:
                 continue
-            if not aufraeumen.notiz_gesichert(f.notizen.get((k, ref), ""), [e for e in tresor if e.id in f.tresor_ids]):
+            # beim Verschieben geht nichts verloren
+            if not verschieben and not aufraeumen.beiwerk_gesichert(f.beiwerk.get((k, ref), frozenset()), [
+                    e for e in tresor if e.id in f.tresor_ids]):
                 continue
             if f.kategorie == abgleich.GLEICH:
                 fe = nach_ref.get(ref)
@@ -549,7 +560,7 @@ def _keepass(q, refs, umgang, gruppe, tresor, staerke_fn, hp, mit_veralteten, ab
             raise QuelleFehler(tr("{quelle}: Datei wurde gerade woanders geändert – nichts geändert").format(quelle=q.name))
         items = c.eintraege()                       # ohne Papierkorb und Vorlagen
         fremd = fremdquellen.items_zu_eintraegen(q, items, staerke_fn)
-        ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
+        ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch, verschieben=umgang == UMGANG_MARKIEREN)
         if not ok:
             return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
         if umgang == UMGANG_MARKIEREN:

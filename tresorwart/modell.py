@@ -8,6 +8,7 @@ import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import cached_property
+from urllib.parse import parse_qs, urlsplit
 
 from tresorwart import domains
 
@@ -42,7 +43,7 @@ class Eintrag:
     wichtigkeit: int = 1          # 1 normal, 2 wichtig, 3 sehr wichtig
     wichtigkeit_grund: str = ""
     geteilt: bool = False         # gehört einer Bitwarden-Organisation: nie Ziel von Ersetzen/Zusammenführen
-    notiz_sha1: str = ""          # Prüfwert der Notiz: steht sie hier, darf sie mit dem Zugang im Browser weg
+    beiwerk: frozenset[str] = frozenset()   # Prüfwerte von Notiz, Einmalcode, Feldern … (siehe beiwerk())
     hat_notizen: bool = False     # nur ob – der Inhalt wird nicht gelesen/behalten (für die Dubletten-Prüfung)
     hat_felder: bool = False      # eigene Felder vorhanden
     hat_anhang: bool = False
@@ -95,9 +96,64 @@ def _datum(text: str | None) -> datetime | None:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)   # immer vergleichbar (UTC)
 
 
-def notiz_sha1(text: str | None) -> str:
-    """"" = keine Notiz"""
-    return sha1_hex(text.strip()) if (text or "").strip() else ""
+def _merkmal(art: str, *werte) -> str:
+    return f"{art}:{sha1_hex(chr(0).join(str(w or '') for w in werte))}"
+
+
+def _totp_werte(totp: str) -> tuple[str, ...]:
+    """(Geheimnis, Stellen, Takt, Verfahren, Art), gleich geschrieben für nacktes Geheimnis und otpauth://"""
+    roh = totp.strip()
+    geheim, angaben, art = roh, {}, "totp"
+    if roh.lower().startswith("steam://"):
+        geheim, art = roh[8:], "steam"
+    elif "://" in roh:
+        try:
+            u = urlsplit(roh)
+            angaben = {k.lower(): v[0] for k, v in parse_qs(u.query).items()}
+            art = "steam" if angaben.get("encoder", "").lower() == "steam" else (u.hostname or "totp")
+        except ValueError:                         # kaputte Adresse: unverändert vergleichen
+            return (roh,)
+        geheim = angaben.get("secret") or roh
+    geheim = geheim.replace(" ", "").replace("-", "").rstrip("=").upper()
+    if art == "steam":                             # Stellen und Takt sind dort fest
+        return geheim, "steam"
+    return (geheim, angaben.get("digits", "6"), angaben.get("period", "30"),
+            angaben.get("algorithm", "SHA1").upper().replace("-", ""), art, angaben.get("counter", ""))
+
+
+def merkmale(notizen=None, totp=None, felder=(), passkeys=(), anhaenge=(), hosts=()) -> frozenset[str]:
+    """Prüfwerte von allem, was ein Zugang außer Benutzer und Passwort mitbringt. Im Nebenspeicher gelöscht
+    wird nur, wenn der Haupttresor all das auch hat. felder: (Name, Wert), passkeys: Kennungen, anhaenge:
+    (Name, Prüfwert oder Kennung); fehlt die Kennung, passt der Wert nie.
+    EN: check values of everything a login carries besides user and password; it is only deleted in another
+    store if the main vault has all of it too. A missing id never matches."""
+    out = set()
+    if text := "\n".join((notizen or "").splitlines()).strip():
+        out.add(_merkmal("notiz", text))
+    if (totp or "").strip():
+        out.add(_merkmal("totp", *_totp_werte(totp)))
+    out |= {_merkmal("feld", n, w) for n, w in felder if w}
+    out |= {_merkmal("passkey", p or os.urandom(16).hex()) for p in passkeys}
+    out |= {_merkmal("anhang", n, k or os.urandom(16).hex()) for n, k in anhaenge}
+    out |= {_merkmal("host", h.removeprefix("www.")) for h in hosts if h}
+    return frozenset(out)
+
+
+def beiwerk(item: dict, neben: bool = False) -> frozenset[str]:
+    """merkmale() eines bw-Eintrags; KeePass bringt sie ohne Adressen fertig mit (_beiwerk). neben: Eintrag
+    im Nebenspeicher, dessen erste Adresse schon der Abgleich prüft – hier zählen nur die weiteren."""
+    login = item.get("login") or {}
+    # mit Port, falls nicht üblich; Adressen ohne Host (Apps) ganz
+    hosts = [domains.origin_aus_uri(u["uri"]) or u["uri"] for u in login.get("uris") or [] if u and u.get("uri")]
+    if neben:
+        hosts = [h for h in hosts[1:] if h and h.removeprefix("www.") != (hosts[0] or "").removeprefix("www.")]
+    if "_beiwerk" in item:
+        return item["_beiwerk"] | merkmale(hosts=hosts)
+    return merkmale(item.get("notes"), login.get("totp"),
+                    [(f.get("name"), f.get("value")) for f in item.get("fields") or []],
+                    [c.get("credentialId") for c in login.get("fido2Credentials") or []],
+                    # den Inhalt nennt die Liste nicht: ein Anhang gilt nie als anderswo vorhanden
+                    [(a.get("fileName"), a.get("id")) for a in item.get("attachments") or []], hosts)
 
 
 def sha1_hex(passwort: str) -> str:
@@ -143,7 +199,7 @@ def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
         hat_totp=bool(login.get("totp")),
         hat_passkey=bool(login.get("fido2Credentials")),
         geteilt=bool(item.get("organizationId")),
-        notiz_sha1=item.get("_notiz_sha1") or notiz_sha1(item.get("notes")),
+        beiwerk=beiwerk(item),
         hat_notizen=bool(item.get("notes") or item.get("_hat_notizen")),
         hat_felder=bool(item.get("fields") or item.get("_hat_felder")),
         hat_anhang=bool(item.get("attachments") or item.get("_hat_anhang")),

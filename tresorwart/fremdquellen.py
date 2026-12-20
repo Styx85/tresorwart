@@ -55,7 +55,7 @@ class FremdEintrag:
     # True: das Datum stammt sehr wahrscheinlich von einer Passwortänderung. False: womöglich nur Anlage, Import oder eine
     # andere Bearbeitung – das Passwort kann dann viel älter sein (EN: date may just be the import date)
     datum_belegt: bool = False
-    notiz_sha1: str = ""        # Chromium: Prüfwert der Notiz dazu ("" = keine, UNLESBAR = nicht lesbar)
+    beiwerk: frozenset[str] = frozenset()   # Notiz, Einmalcode, Felder … (modell.merkmale); UNLESBAR = unbekannt
     loeschbar: bool = True      # False: darf beim Bereinigen nie gelöscht werden (Programm-Zugangsdaten)
 
     @cached_property
@@ -417,6 +417,11 @@ def konto_klartext(quelle: Quelle, ref: str, hauptpasswort: str | None,
         if abbruch is not None:
             abbruch.pruefen()
         item = next((i for i in c.eintraege() if i.get("id") == ref), None)
+        notizen = item.get("notes") if item else None
+        if item and quelle.art == "keepass":       # als_item nennt nur, ob es Notizen gibt
+            import uuid
+            e = c._kp.find_entries(uuid=uuid.UUID(ref), first=True)
+            notizen = e.notes if e is not None else None
     finally:
         c.beenden()
     if item is None:
@@ -424,7 +429,7 @@ def konto_klartext(quelle: Quelle, ref: str, hauptpasswort: str | None,
     login = item.get("login") or {}
     return Klartext(login.get("username") or "", login.get("password") or "",
                     [u["uri"] for u in login.get("uris") or [] if u.get("uri")], item.get("name") or "",
-                    item.get("notes") or None, login.get("totp") or None)
+                    notizen or None, login.get("totp") or None)
 
 
 def keepass_lesen(quelle: Quelle, staerke_fn, hauptpasswort: str | None,
@@ -442,7 +447,7 @@ def keepass_lesen(quelle: Quelle, staerke_fn, hauptpasswort: str | None,
 
 def items_zu_eintraegen(quelle: Quelle, items: list[dict], staerke_fn) -> list[FremdEintrag]:
     """bw-artige Einträge (Bitwarden, KeePass über als_item) zu Prüfwerten; leert die Liste."""
-    from tresorwart.modell import _datum
+    from tresorwart.modell import _datum, beiwerk
     out = []
     try:
         for it in items:
@@ -455,6 +460,7 @@ def items_zu_eintraegen(quelle: Quelle, items: list[dict], staerke_fn) -> list[F
                                 ref=it.get("id") or ""))
             out[-1].datum_belegt = (_datum(login.get("passwordRevisionDate")) is not None
                                     and login.get("_datum_belegt", True))
+            out[-1].beiwerk = beiwerk(it, neben=True)
             out[-1].gruppe = it.get("_gruppe") or ""
             out[-1].loeschbar = not it.get("organizationId")     # geteilte Einträge nie anfassen
     finally:
@@ -707,9 +713,9 @@ def _notiz_text(notizen: list[bytes], schluessel) -> tuple[str | None, bool]:
     return "\n\n".join(texte) or None, unlesbar
 
 
-def _notiz_pruefwert(text: str | None, unlesbar: bool) -> str:
-    from tresorwart.modell import notiz_sha1
-    return UNLESBAR if unlesbar else notiz_sha1(text)
+def _notiz_pruefwert(text: str | None, unlesbar: bool) -> frozenset[str]:
+    from tresorwart.modell import merkmale
+    return frozenset({UNLESBAR}) if unlesbar else merkmale(text)
 
 
 def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None = None,
@@ -789,7 +795,7 @@ def chromium_lesen(quelle: Quelle, staerke_fn, v11_passwort=None,
         for uri, benutzer, pw, geaendert, ref, belegt, notiz in zeilen:
             out.append(_eintrag(quelle.name, uri, benutzer, pw, geaendert, staerke_fn, quelle_id=quelle.schluessel,
                                 ref=ref))
-            out[-1].datum_belegt, out[-1].notiz_sha1 = belegt, notiz
+            out[-1].datum_belegt, out[-1].beiwerk = belegt, notiz
     finally:
         zeilen.clear()
     if unlesbar:

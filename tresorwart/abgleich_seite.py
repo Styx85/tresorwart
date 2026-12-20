@@ -62,7 +62,7 @@ _REST_GRUND = {
     aufraeumen.MEHRDEUTIG: tr("neuer, im Haupttresor mehrfach oder geteilt"),
     aufraeumen.UEBERHOLT: tr("ein anderer Speicher hat ein jüngeres Passwort"),
     aufraeumen.NUR_IMPORT: tr("vielleicht neuer, Datum unsicher"), aufraeumen.GESCHUETZT: tr("geschützt"),
-    aufraeumen.MIT_NOTIZ: tr("die Notiz dazu fehlt im Haupttresor"),
+    aufraeumen.MIT_BEIWERK: tr("die Notiz dazu fehlt im Haupttresor"),
     aufraeumen.UNKLAR: tr("nicht eindeutig"), "veraltet": tr("veraltet, der Haupttresor hat ein jüngeres Passwort"),
 }
 
@@ -1767,9 +1767,12 @@ class AbgleichSeite:
             texte.append(ntr("{n} ist hier veraltet (Haupttresor hat ein jüngeres Passwort)",
                              "{n} sind hier veraltet (Haupttresor hat ein jüngeres Passwort)", veraltet).format(n=veraltet))
         knoepfe = []
+        if q.art == "keepass" and (verschiebbar := len(self._kandidaten(q, p, UMGANG_MARKIEREN, True))):
+            knoepfe.append((tr("Verschieben …"), "", lambda: self.bereinigen_fragen(q, UMGANG_MARKIEREN)))
+            if not texte:
+                texte.append(ntr("{n} lässt sich nur verschieben, siehe unten", "{n} lassen sich nur verschieben, siehe unten",
+                                 verschiebbar).format(n=verschiebbar))
         if doppelt or veraltet:
-            if q.art == "keepass" and self._kandidaten(q, p, UMGANG_MARKIEREN, True):
-                knoepfe.append((tr("Verschieben …"), "", lambda: self.bereinigen_fragen(q, UMGANG_MARKIEREN)))
             knoepfe.append((tr("Löschen …"), "destructive-action", lambda: self.bereinigen_fragen(q, UMGANG_LOESCHEN)))
         schritt(tr("3. Doppelte hier löschen"), " · ".join(texte), knoepfe)
         if self._aufloesbar(q) and not (aufgeloest and p.leer):
@@ -1809,7 +1812,7 @@ class AbgleichSeite:
                 aufraeumen.MEHRDEUTIG: tr("{n} neuer, aber im Haupttresor mehrfach oder geteilt – dort erst zusammenführen"),
                 aufraeumen.UEBERHOLT: tr("{n} neuer, aber ein anderer Speicher hat ein noch jüngeres Passwort – dort zuerst übernehmen"),
                 aufraeumen.NUR_IMPORT: tr("{n} vielleicht neuer, das Datum kann aber nur der Importtag sein – unten in der Liste einzeln entscheiden"),
-                aufraeumen.MIT_NOTIZ: tr("{n} mit einer Notiz, die so nicht im Haupttresor steht"),
+                aufraeumen.MIT_BEIWERK: tr("{n} mit Zusätzen, die dem Haupttresor fehlen (Notiz, Einmalcode, Feld, Passkey, Anhang oder weitere Adresse)"),
                 aufraeumen.GESCHUETZT: tr("{n} geschützt (Programm-Zugang oder geteilter Eintrag)"),
                 aufraeumen.UNKLAR: tr("{n} nicht eindeutig (Adresse, Benutzer oder Datum passt nicht genau)"),
             }
@@ -1823,9 +1826,13 @@ class AbgleichSeite:
 
     def _kandidaten(self, q, p: aufraeumen.Plan, umgang: str, mit_veralteten: bool) -> list[tuple]:
         """(Fund, ref), die gelöscht bzw. verschoben werden; schon Verschobenes nicht noch einmal."""
-        alle = p.doppelt + (p.veraltet if mit_veralteten else [])
         if umgang != UMGANG_MARKIEREN:
-            return alle
+            return p.doppelt + (p.veraltet if mit_veralteten else [])
+        # beim Verschieben geht nichts verloren: auch, was Zusätze hat, die dem Haupttresor fehlen
+        extra = [(f, ref) for f, ref, grund in p.reste if grund == aufraeumen.MIT_BEIWERK]
+        alle = p.doppelt + [x for x in extra if x[0].kategorie == abgleich.GLEICH]
+        if mit_veralteten:
+            alle += p.veraltet + [x for x in extra if x[0].kategorie != abgleich.GLEICH]
         gruppe = self.allgemein.neben(q.schluessel).gruppe
         return [(f, ref) for f, ref in alle if f.gruppen.get((q.schluessel, ref)) != gruppe]
 

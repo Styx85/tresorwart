@@ -10,14 +10,16 @@ Sitzungsschlüssel bei bw). Die Datei wird nie geschrieben.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import threading
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode
 
 from tresorwart.bwclient import BwFehler, FalschesPasswort
 from tresorwart.i18n import tr
-from tresorwart.modell import notiz_sha1
+from tresorwart.modell import merkmale
 
 
 class KeePassFehlt(BwFehler):
@@ -87,6 +89,37 @@ def _hat_otp(e, eigene: dict) -> str | None:
     return None
 
 
+_OTP_EINSTELLUNGEN = ("TOTP Settings", "TimeOtp-Length", "TimeOtp-Period", "TimeOtp-Algorithm")
+
+
+def _totp_ganz(eigene: dict, totp: str | None) -> str | None:
+    """Einmalcode samt seinen Einstellungen aus eigenen Feldern, als eine otpauth-Adresse."""
+    if not totp or "://" in totp or not any(eigene.get(k) for k in _OTP_EINSTELLUNGEN):
+        return totp
+    takt, _, stellen = (eigene.get("TOTP Settings") or "").partition(";")
+    if stellen.strip().upper() == "S":
+        return "steam://" + totp
+    return "otpauth://totp/x?" + urlencode({
+        "secret": totp, "digits": eigene.get("TimeOtp-Length") or stellen.strip() or "6",
+        "period": eigene.get("TimeOtp-Period") or takt.strip() or "30",
+        "algorithm": (eigene.get("TimeOtp-Algorithm") or "SHA1").upper().replace("HMAC-", "")})
+
+
+def _felder(eigene: dict, totp: str | None) -> list[tuple[str, str]]:
+    """Eigene Felder ohne Adressen, Passkey und den schon erfassten Einmalcode."""
+    ohne = _OTP_EINSTELLUNGEN if totp and "://" not in totp else ()      # stecken in _totp_ganz
+    return [(k, v) for k, v in eigene.items()
+            if not k.startswith(("KP2A_URL", "URL_", "KPEX_PASSKEY")) and k not in ohne
+            and not (v == totp and (k == "otp" or k.startswith(_OTP_SCHLUESSEL)))]
+
+
+def _inhalt(anhang) -> str | None:
+    try:
+        return hashlib.sha256(anhang.data).hexdigest()
+    except Exception:  # noqa: BLE001 – Inhalt fehlt in der Datei
+        return None
+
+
 def als_item(e, kp=None) -> dict:
     eigene = dict(e.custom_properties or {})
     passwort = e.password or ""
@@ -111,7 +144,10 @@ def als_item(e, kp=None) -> dict:
         "revisionDate": _iso(e.mtime),
         # nur Merker, kein Inhalt (Dubletten-Prüfung) – EN: flags only, no content (duplicate review)
         "_hat_notizen": bool(e.notes),
-        "_notiz_sha1": notiz_sha1(e.notes),
+        "_beiwerk": merkmale(
+            e.notes, _totp_ganz(eigene, totp), _felder(eigene, totp),
+            [eigene.get("KPEX_PASSKEY_CREDENTIAL_ID") or eigene.get("KPEX_PASSKEY_GENERATED_USER_ID")] if passkey else [],
+            [(a.filename, _inhalt(a)) for a in e.attachments or []]),
         "_hat_felder": any(not k.startswith(("KP2A_URL", "URL_", "KPEX_PASSKEY", "otp", "TimeOtp", "HmacOtp"))
                            for k in eigene),
         "_hat_anhang": bool(e.attachments),

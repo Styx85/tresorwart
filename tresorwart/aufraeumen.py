@@ -13,16 +13,17 @@ from dataclasses import dataclass, field
 from tresorwart import abgleich, domains
 
 # Gründe, warum etwas stehen bleibt
-IGNORIERT, OHNE_ADRESSE, MEHRDEUTIG, GESCHUETZT, UNKLAR, UEBERHOLT, NUR_IMPORT, MIT_NOTIZ = (
+IGNORIERT, OHNE_ADRESSE, MEHRDEUTIG, GESCHUETZT, UNKLAR, UEBERHOLT, NUR_IMPORT, MIT_BEIWERK = (
     "ignoriert", "ohne_adresse", "mehrdeutig", "geschuetzt", "unklar", "ueberholt", "nur_import",
-    "mit_notiz")
+    "mit_beiwerk")
 # davon: hier liegt womöglich noch etwas, das der Haupttresor nicht hat
-KLAEREN = (MEHRDEUTIG, UNKLAR, UEBERHOLT, NUR_IMPORT, MIT_NOTIZ)
+KLAEREN = (MEHRDEUTIG, UNKLAR, UEBERHOLT, NUR_IMPORT, MIT_BEIWERK)
 
 
-def notiz_gesichert(notiz_sha1: str, tresor: list) -> bool:
-    """Mit dem Zugang verschwindet im Browser auch seine Notiz: nur, wenn sie genau so im Haupttresor steht."""
-    return not notiz_sha1 or any(e.notiz_sha1 == notiz_sha1 for e in tresor)
+def beiwerk_gesichert(beiwerk: frozenset[str], tresor: list) -> bool:
+    """Mit dem Zugang verschwinden dort auch Notiz, Einmalcode, Felder …: nur, wenn ein Eintrag im Haupttresor
+    all das genau so hat."""
+    return not beiwerk or any(beiwerk <= e.beiwerk for e in tresor)
 
 
 def gleich_darf_weg(host: str | None, benutzer: str, tresor: list) -> bool:
@@ -105,10 +106,10 @@ def planen(schluessel: str, funde: list, eintraege: list, ignoriert, geblieben=f
             for r in refs:
                 if (schluessel, r) in f.geschuetzt:
                     bleibt(GESCHUETZT, f, [r])
-                elif tresor and not notiz_gesichert(f.notizen.get((schluessel, r), ""), tresor):
-                    bleibt(MIT_NOTIZ, f, [r])
                 elif not ok or (schluessel, r) in geblieben:
                     bleibt(UNKLAR, f, [r])
+                elif tresor and not beiwerk_gesichert(f.beiwerk.get((schluessel, r), frozenset()), tresor):
+                    bleibt(MIT_BEIWERK, f, [r])
                 else:
                     ziel.append((f, r))
     return p

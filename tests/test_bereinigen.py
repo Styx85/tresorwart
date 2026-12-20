@@ -1,5 +1,6 @@
 """Nebenspeicher bereinigen – nur was sicher im Haupttresor steht."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 import pytest
 
 from tresorwart import bereinigen, fremdquellen
-from tresorwart.modell import notiz_sha1
+from tresorwart.modell import merkmale
 from tresorwart.einstellungen import UMGANG_LOESCHEN, UMGANG_MARKIEREN
 from tests.test_fremdquellen import (HIER, _chromium_profil, _chromium_wert, _firefox_profil, _t, _webkit, nss_da,
                                      stark)
@@ -42,7 +43,7 @@ def _chromium(tmp_path):
     con.close()
     q = next(q for q in fremdquellen.finden(tmp_path) if q.art == "chromium")
     tresor = [_t("A", "anna", "gleich-1", "https://a.example", 0), _t("C", "cleo", "neu-pw", "https://c.example", 999)]
-    tresor[0].notiz_sha1 = notiz_sha1("Notiz 1\n")
+    tresor[0].beiwerk = merkmale("Notiz 1\n")
     return prof, q, tresor
 
 
@@ -78,17 +79,17 @@ def test_chromium_notiz_die_im_tresor_fehlt_haelt_den_zugang(tmp_path):
     from tresorwart import abgleich, aufraeumen
     prof, q, tresor = _chromium(tmp_path)
     ref = next(e.ref for e in q.lesen(stark) if e.benutzer == "anna")
-    for im_tresor in ("", notiz_sha1("andere")):
-        tresor[0].notiz_sha1 = im_tresor
+    for im_tresor in (frozenset(), merkmale("andere")):
+        tresor[0].beiwerk = im_tresor
         assert bereinigen.bereinigen(q, [ref], UMGANG_LOESCHEN, "", tresor, stark).anzahl == 0
         p = aufraeumen.planen(q.schluessel, [f for f in abgleich.abgleichen(tresor, q.lesen(stark)).funde
                                              if f.benutzer == "anna"], tresor, lambda _f: False)
-        assert not p.doppelt and p.bleibt == {aufraeumen.MIT_NOTIZ: 1}
+        assert not p.doppelt and p.bleibt == {aufraeumen.MIT_BEIWERK: 1}
     con = sqlite3.connect(prof / "Login Data")
     con.execute("UPDATE password_notes SET value = ? WHERE parent_id = 1", (b"v10kaputt",))
     con.commit()
     con.close()
-    assert next(e for e in q.lesen(stark) if e.ref == ref).notiz_sha1 == fremdquellen.UNLESBAR
+    assert next(e for e in q.lesen(stark) if e.ref == ref).beiwerk == {fremdquellen.UNLESBAR}
     assert _zeilen(prof) == (["anna", "bob", "cleo"], [1, 2])
 
 
@@ -160,6 +161,84 @@ def test_keepass_markieren_und_loeschen(kp_neben):
     assert b3.anzahl == 1 and kp.find_entries(title="A", first=True).group == kp.recyclebin_group
     b3.rueckgaengig()
     assert PyKeePass(str(datei), password="kp-alt-1").find_entries(title="A", first=True).group.name == "Erledigt"
+
+
+def test_keepass_zusaetze_die_dem_tresor_fehlen(kp_neben):
+    """Notiz, Einmalcode, Feld, Anhang: gelöscht wird nur, was der Haupttresor auch hat; Verschieben geht immer."""
+    from pykeepass import PyKeePass
+    from tresorwart import abgleich, aufraeumen
+    datei, q, tresor, haupt = kp_neben
+    kp = PyKeePass(str(datei), password="kp-alt-1")
+    e = kp.find_entries(title="A", first=True)
+    e.notes = "Wiederherstellung 123"
+    e.otp = "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP&issuer=a"
+    e.set_custom_property("PIN", "4711")
+    e.add_attachment(kp.add_binary(b"abc"), "codes.txt")
+    kp.save()
+    fremd = q.lesen(stark, "kp-alt-1")
+    f = next(x for x in fremd if x.benutzer == "anna")
+    assert len(f.beiwerk) == 4 and not any("4711" in x or "Wiederherstellung" in x for x in f.beiwerk)
+    k = q.klartext(f.ref, "kp-alt-1")                   # beim Übernehmen kommt die Notiz mit
+    assert k.notizen == "Wiederherstellung 123" and "JBSWY3DPEHPK3PXP" in k.totp
+
+    def plan():
+        funde = [x for x in abgleich.abgleichen(tresor, fremd).funde if x.benutzer == "anna"]
+        return aufraeumen.planen(q.schluessel, funde, tresor, lambda _f: False)
+
+    def loeschen():
+        return bereinigen.bereinigen(q, [f.ref], UMGANG_LOESCHEN, "", tresor, stark, "kp-alt-1", haupt=haupt).anzahl
+    for da in (frozenset(), merkmale("Wiederherstellung 123"), frozenset(list(sorted(f.beiwerk))[1:])):
+        tresor[0].beiwerk = da
+        assert plan().bleibt == {aufraeumen.MIT_BEIWERK: 1} and loeschen() == 0
+    assert bereinigen.bereinigen(q, [f.ref], UMGANG_MARKIEREN, "Erledigt", tresor, stark, "kp-alt-1",
+                                 haupt=haupt).anzahl == 1
+    tresor[0].beiwerk = merkmale(" Wiederherstellung 123\n", "jbsw y3dp ehpk 3pxp", [("PIN", "4711"), ("mehr", "x")],
+                                 anhaenge=[("codes.txt", hashlib.sha256(b"abc").hexdigest())])
+    assert plan().doppelt and loeschen() == 1
+
+
+def test_sicherungen_in_derselben_sekunde():
+    a, b = (bereinigen._sicherung_schreiben("x.kdbx", d, "20260101-000000") for d in (b"1", b"2"))
+    assert a != b and (Path(a).read_bytes(), Path(b).read_bytes()) == (b"1", b"2")
+
+
+def test_einmalcodes_und_zusatzfelder_vergleichen():
+    from tresorwart.keepass import _felder, _totp_ganz
+
+    def t(x):
+        return merkmale(totp=x)
+    g = "JBSWY3DPEHPK3PXP"
+    assert t(g) == t(f"otpauth://totp/a?secret={g}&digits=6&period=30&algorithm=SHA1") == t("jbsw y3dp ehpk 3pxp")
+    assert t(f"steam://{g}") == t(f"otpauth://totp/a?secret={g}&encoder=steam") != t(g)
+    assert len({t(g), t(f"otpauth://totp/a?secret={g}&digits=8"), t(f"otpauth://totp/a?secret={g}&period=60"),
+                t(f"otpauth://totp/a?secret={g}&algorithm=SHA256")}) == 4
+    assert t("otpauth://[kaputt?secret=A")                     # nicht lesbar: kein Absturz
+    assert merkmale("a\r\nb") == merkmale("a\nb\n") and merkmale("a") != merkmale("b")
+    assert merkmale(passkeys=[None]) != merkmale(passkeys=[None])
+    assert merkmale(anhaenge=[("a", None)]) != merkmale(anhaenge=[("a", None)])
+    felder = {"otp-Backup-Codes": "1 2", "otp": g, "TimeOtp-Length": "8", "TimeOtp-Period": "30", "URL_1": "x"}
+    assert dict(_felder(felder, g)) == {"otp-Backup-Codes": "1 2"}
+    acht = t(f"otpauth://totp/a?secret={g}&digits=8")
+    assert t(_totp_ganz(felder, g)) == acht == t(_totp_ganz({"TOTP Settings": "30;8"}, g)) != t(g)
+    assert t(_totp_ganz({"TOTP Settings": "30;6"}, g)) == t(_totp_ganz({}, g)) == t(g)
+    assert t(_totp_ganz({"TOTP Settings": "30;S"}, g)) == t(f"steam://{g}")
+    assert t(_totp_ganz({"TimeOtp-Algorithm": "HMAC-SHA-256"}, g)) == t(f"otpauth://totp/a?secret={g}&algorithm=SHA256")
+
+
+def test_beiwerk_bitwarden():
+    from tresorwart.modell import beiwerk
+    item = {"id": "x", "type": 1, "name": "x", "notes": "n", "fields": [{"name": "PIN", "value": "1"}, {"name": "leer", "value": None}],
+            "attachments": [{"fileName": "a.txt", "id": "a1"}],
+            "login": {"username": "u", "password": "p", "totp": "JBSWY3DPEHPK3PXP", "uris": [{"uri": "https://a.example"}],
+                      "fido2Credentials": [{"credentialId": "abc"}]}}
+    soll = merkmale("n", "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP", [("PIN", "1")], ["abc"], [("a.txt", "a1")])
+    assert beiwerk(item) == soll | merkmale(hosts=["a.example"]) and beiwerk(item, neben=True) == soll and len(soll) == 5
+    assert beiwerk({"type": 1, "login": None}) == frozenset()
+    zwei = {"type": 1, "login": {"uris": [{"uri": "https://www.a.example"}, {"uri": "https://a.example/x"}, {"uri": "https://b.example"},
+                                           {"uri": "https://a.example:8443/admin"}, {"uri": "androidapp://com.example.bank"}]}}
+    assert beiwerk(zwei, neben=True) == merkmale(hosts=["b.example", "a.example:8443", "androidapp://com.example.bank"])
+    q = fremdquellen.Quelle("bitwarden", "x", "", extra={"profil": "x"})
+    assert fremdquellen.items_zu_eintraegen(q, [item], stark)[0].beiwerk == soll
 
 
 @pytest.mark.skipif(not (shutil.which("gnome-keyring-daemon") and shutil.which("dbus-run-session")),
