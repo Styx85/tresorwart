@@ -393,6 +393,7 @@ STANDARD_GRUPPE = tr("In Tresor übernommen")
 class Nebenspeicher:
     """Einstellung je Nebenspeicher (Schlüssel = Quelle.schluessel)."""
     gruppe: str = STANDARD_GRUPPE      # nur KeePass: Zielgruppe fürs Markieren
+    aufgeloest: str = ""               # nur Browser: Datum (ISO), an dem er als Passwortspeicher aufgelöst wurde
 
 
 @dataclass

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from tresorwart.bwclient import BwFehler, FalschesPasswort
 from tresorwart.i18n import tr
+from tresorwart.modell import notiz_sha1
 
 
 class KeePassFehlt(BwFehler):
@@ -110,6 +111,7 @@ def als_item(e, kp=None) -> dict:
         "revisionDate": _iso(e.mtime),
         # nur Merker, kein Inhalt (Dubletten-Prüfung) – EN: flags only, no content (duplicate review)
         "_hat_notizen": bool(e.notes),
+        "_notiz_sha1": notiz_sha1(e.notes),
         "_hat_felder": any(not k.startswith(("KP2A_URL", "URL_", "KPEX_PASSKEY", "otp", "TimeOtp", "HmacOtp"))
                            for k in eigene),
         "_hat_anhang": bool(e.attachments),

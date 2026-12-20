@@ -53,7 +53,9 @@ und Englisch.
   jemand anderes gemacht hat. Gelöschtes landet im Papierkorb.
 - **Aufräumen:** Je Speicher drei Schritte: Fehlendes übernehmen, neuere Passwörter übernehmen, dann dort
   löschen, was genau so im Haupttresor steht (auf Wunsch auch Veraltetes). Bei KeePass kann es stattdessen in
-  eine frei benannte Gruppe wandern. Was stehen bleibt, zeigt die App mit Grund. Aus Browsern wird nur
+  eine frei benannte Gruppe wandern. Was stehen bleibt, zeigt die App mit Grund. Ein vierter
+  Schritt löst einen Browser als Passwortspeicher ganz auf: Für jeden Rest wählst du „Behalten“ (Eintrag im
+  Haupttresor) oder „Löschen“, danach sind die gespeicherten Passwörter dort weg. Aus Browsern wird nur
   gelöscht, wenn sie geschlossen sind, immer mit Sicherung vorher und mit „Rückgängig“.
 
 ![Ergebnis des Abgleichs](docs/bilder/5-ergebnis-de.png)
@@ -118,11 +120,11 @@ gleich sind; dazu kommt eine signierte Herkunftsbescheinigung (wer hat was aus w
 So prüfst du einen Download:
 
 ```sh
-gh release download v0.4.1 -R Styx85/tresorwart
+gh release download v0.4.2 -R Styx85/tresorwart
 sha256sum -c SHA256SUMS
-gh attestation verify tresorwart-0.4.1-py3-none-any.whl -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.2-py3-none-any.whl -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
-gh attestation verify tresorwart-0.4.1.tar.gz -R Styx85/tresorwart \
+gh attestation verify tresorwart-0.4.2.tar.gz -R Styx85/tresorwart \
     --signer-workflow Styx85/tresorwart/.github/workflows/release.yml
 ```
 
@@ -132,7 +134,7 @@ mit `pip install --require-hashes --no-deps -r build-requirements.txt` installie
 auf Ubuntu 24.04 mit Python 3.13; ein anderes Python oder zlib (z. B. zlib-ng) kann das Wheel anders
 komprimieren.
 
-Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.4.1-py3-none-any.whl`
+Das Wheel lässt sich mit `pipx install --system-site-packages tresorwart-0.4.2-py3-none-any.whl`
 installieren (GTK, libadwaita und PyGObject kommen vom System); am bequemsten bleibt `./install.sh`
 aus dem Repo, weil es auch den Eintrag im App-Menü anlegt.
 

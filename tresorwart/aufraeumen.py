@@ -13,10 +13,16 @@ from dataclasses import dataclass, field
 from tresorwart import abgleich, domains
 
 # Gründe, warum etwas stehen bleibt
-IGNORIERT, OHNE_ADRESSE, MEHRDEUTIG, GESCHUETZT, UNKLAR, UEBERHOLT, NUR_IMPORT = (
-    "ignoriert", "ohne_adresse", "mehrdeutig", "geschuetzt", "unklar", "ueberholt", "nur_import")
+IGNORIERT, OHNE_ADRESSE, MEHRDEUTIG, GESCHUETZT, UNKLAR, UEBERHOLT, NUR_IMPORT, MIT_NOTIZ = (
+    "ignoriert", "ohne_adresse", "mehrdeutig", "geschuetzt", "unklar", "ueberholt", "nur_import",
+    "mit_notiz")
 # davon: hier liegt womöglich noch etwas, das der Haupttresor nicht hat
-KLAEREN = (MEHRDEUTIG, UNKLAR, UEBERHOLT, NUR_IMPORT)
+KLAEREN = (MEHRDEUTIG, UNKLAR, UEBERHOLT, NUR_IMPORT, MIT_NOTIZ)
+
+
+def notiz_gesichert(notiz_sha1: str, tresor: list) -> bool:
+    """Mit dem Zugang verschwindet im Browser auch seine Notiz: nur, wenn sie genau so im Haupttresor steht."""
+    return not notiz_sha1 or any(e.notiz_sha1 == notiz_sha1 for e in tresor)
 
 
 def gleich_darf_weg(host: str | None, benutzer: str, tresor: list) -> bool:
@@ -41,6 +47,7 @@ class Plan:
     doppelt: list[tuple] = field(default_factory=list)                # (Fund, ref): kann weg
     veraltet: list[tuple] = field(default_factory=list)               # (Fund, ref): kann auf Wunsch weg
     bleibt: dict[str, int] = field(default_factory=dict)              # Grund → Anzahl Einträge
+    reste: list[tuple] = field(default_factory=list)                  # (Fund, ref, Grund) zu „bleibt“
 
     @property
     def offen(self) -> bool:
@@ -62,28 +69,29 @@ def planen(schluessel: str, funde: list, eintraege: list, ignoriert, geblieben=f
     neuer = [f for f in funde if f.kategorie == abgleich.NEUER]
     p = Plan()
 
-    def bleibt(grund: str, n: int):
-        p.bleibt[grund] = p.bleibt.get(grund, 0) + n
+    def bleibt(grund: str, f, refs: list[str]):
+        p.bleibt[grund] = p.bleibt.get(grund, 0) + len(refs)
+        p.reste += [(f, r, grund) for r in refs]
 
     for f in funde:
         refs = [r for k, r in f.fundstellen if k == schluessel]
         if not refs:
             continue
         if f.kategorie != abgleich.GLEICH and f.kategorie != abgleich.OHNE_ADRESSE and ignoriert(f):
-            bleibt(IGNORIERT, len(refs))
+            bleibt(IGNORIERT, f, refs)
         elif f.kategorie == abgleich.OHNE_ADRESSE:
-            bleibt(OHNE_ADRESSE, len(refs))
+            bleibt(OHNE_ADRESSE, f, refs)
         elif f.kategorie == abgleich.FEHLT:
             p.fehlt.append(f)
         elif f.kategorie == abgleich.NEUER:
             da = [nach_id[i] for i in f.tresor_ids if i in nach_id]      # zusammengeführte zählen nicht mehr
             e = da[0] if len(da) == 1 else None
             if e is None or e.geteilt:
-                bleibt(MEHRDEUTIG, len(refs))
+                bleibt(MEHRDEUTIG, f, refs)
             elif abgleich.juengere(f, neuer, ignoriert):
-                bleibt(UEBERHOLT, len(refs))      # sonst käme ein älteres Passwort über das aktuelle
+                bleibt(UEBERHOLT, f, refs)      # sonst käme ein älteres Passwort über das aktuelle
             elif not f.datum_belegt:
-                bleibt(NUR_IMPORT, len(refs))     # womöglich alt und nur kürzlich importiert: einzeln entscheiden
+                bleibt(NUR_IMPORT, f, refs)     # womöglich alt und nur kürzlich importiert: einzeln entscheiden
             else:
                 p.neuer.append(f)
         else:
@@ -96,9 +104,11 @@ def planen(schluessel: str, funde: list, eintraege: list, ignoriert, geblieben=f
                 ziel, ok = p.veraltet, veraltet_darf_weg(host, f.benutzer, f.geaendert, tresor)
             for r in refs:
                 if (schluessel, r) in f.geschuetzt:
-                    bleibt(GESCHUETZT, 1)
+                    bleibt(GESCHUETZT, f, [r])
+                elif tresor and not notiz_gesichert(f.notizen.get((schluessel, r), ""), tresor):
+                    bleibt(MIT_NOTIZ, f, [r])
                 elif not ok or (schluessel, r) in geblieben:
-                    bleibt(UNKLAR, 1)
+                    bleibt(UNKLAR, f, [r])
                 else:
                     ziel.append((f, r))
     return p

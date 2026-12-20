@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import pytest
 
 from tresorwart import bereinigen, fremdquellen
+from tresorwart.modell import notiz_sha1
 from tresorwart.einstellungen import UMGANG_LOESCHEN, UMGANG_MARKIEREN
 from tests.test_fremdquellen import (HIER, _chromium_profil, _chromium_wert, _firefox_profil, _t, _webkit, nss_da,
                                      stark)
@@ -35,11 +36,13 @@ def _chromium(tmp_path):
     ])
     con = sqlite3.connect(prof / "Login Data")
     con.execute("CREATE TABLE password_notes (parent_id INTEGER, value BLOB)")
-    con.executemany("INSERT INTO password_notes VALUES (?, ?)", [(1, b"n1"), (2, b"n2")])
+    con.executemany("INSERT INTO password_notes VALUES (?, ?)", [
+        (1, _chromium_wert("Notiz 1", b"v10", b"peanuts")), (2, _chromium_wert("Notiz 2", b"v10", b"peanuts"))])
     con.commit()
     con.close()
     q = next(q for q in fremdquellen.finden(tmp_path) if q.art == "chromium")
     tresor = [_t("A", "anna", "gleich-1", "https://a.example", 0), _t("C", "cleo", "neu-pw", "https://c.example", 999)]
+    tresor[0].notiz_sha1 = notiz_sha1("Notiz 1\n")
     return prof, q, tresor
 
 
@@ -68,6 +71,24 @@ def test_chromium_nur_gleiche_und_rueckgaengig(tmp_path):
         b.rueckgaengig()                                                    # Reihenfolge: erst b2
     b2.rueckgaengig()
     b.rueckgaengig()
+    assert _zeilen(prof) == (["anna", "bob", "cleo"], [1, 2])
+
+
+def test_chromium_notiz_die_im_tresor_fehlt_haelt_den_zugang(tmp_path):
+    from tresorwart import abgleich, aufraeumen
+    prof, q, tresor = _chromium(tmp_path)
+    ref = next(e.ref for e in q.lesen(stark) if e.benutzer == "anna")
+    for im_tresor in ("", notiz_sha1("andere")):
+        tresor[0].notiz_sha1 = im_tresor
+        assert bereinigen.bereinigen(q, [ref], UMGANG_LOESCHEN, "", tresor, stark).anzahl == 0
+        p = aufraeumen.planen(q.schluessel, [f for f in abgleich.abgleichen(tresor, q.lesen(stark)).funde
+                                             if f.benutzer == "anna"], tresor, lambda _f: False)
+        assert not p.doppelt and p.bleibt == {aufraeumen.MIT_NOTIZ: 1}
+    con = sqlite3.connect(prof / "Login Data")
+    con.execute("UPDATE password_notes SET value = ? WHERE parent_id = 1", (b"v10kaputt",))
+    con.commit()
+    con.close()
+    assert next(e for e in q.lesen(stark) if e.ref == ref).notiz_sha1 == fremdquellen.UNLESBAR
     assert _zeilen(prof) == (["anna", "bob", "cleo"], [1, 2])
 
 

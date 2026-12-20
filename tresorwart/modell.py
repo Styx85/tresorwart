@@ -42,6 +42,7 @@ class Eintrag:
     wichtigkeit: int = 1          # 1 normal, 2 wichtig, 3 sehr wichtig
     wichtigkeit_grund: str = ""
     geteilt: bool = False         # gehört einer Bitwarden-Organisation: nie Ziel von Ersetzen/Zusammenführen
+    notiz_sha1: str = ""          # Prüfwert der Notiz: steht sie hier, darf sie mit dem Zugang im Browser weg
     hat_notizen: bool = False     # nur ob – der Inhalt wird nicht gelesen/behalten (für die Dubletten-Prüfung)
     hat_felder: bool = False      # eigene Felder vorhanden
     hat_anhang: bool = False
@@ -94,6 +95,11 @@ def _datum(text: str | None) -> datetime | None:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)   # immer vergleichbar (UTC)
 
 
+def notiz_sha1(text: str | None) -> str:
+    """"" = keine Notiz"""
+    return sha1_hex(text.strip()) if (text or "").strip() else ""
+
+
 def sha1_hex(passwort: str) -> str:
     return hashlib.sha1(passwort.encode("utf-8")).hexdigest().upper()
 
@@ -137,6 +143,7 @@ def aus_bw_item(item: dict, staerke_fn) -> Eintrag | None:
         hat_totp=bool(login.get("totp")),
         hat_passkey=bool(login.get("fido2Credentials")),
         geteilt=bool(item.get("organizationId")),
+        notiz_sha1=item.get("_notiz_sha1") or notiz_sha1(item.get("notes")),
         hat_notizen=bool(item.get("notes") or item.get("_hat_notizen")),
         hat_felder=bool(item.get("fields") or item.get("_hat_felder")),
         hat_anhang=bool(item.get("attachments") or item.get("_hat_anhang")),

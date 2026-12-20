@@ -58,6 +58,15 @@ class Bereinigt:
         self._rueck = None
 
 
+@dataclass
+class Freigabe:
+    """Ein Zugang, den der Benutzer beim Auflösen ausdrücklich freigegeben hat (siehe aufloesen.py)."""
+    anzeige: str
+    benutzer: str
+    pw_sha1: str | None
+    beleg_id: str | None              # dieser Eintrag im Haupttresor muss das Passwort haben; None = darf ohne Beleg weg
+
+
 # ----------------------------------------------------------------------------- Hilfen
 SICHERUNG_TAGE = 30     # danach werden Sicherungen gelöscht – gelöschte Zugänge sollen nicht ewig liegen
 
@@ -200,8 +209,22 @@ def sync_hinweis(q: fremdquellen.Quelle) -> str | None:
     return None
 
 
-def _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch) -> set[str]:
-    ok = _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten)
+def _ausdrueckliche_refs(fremd, tresor, frei: dict[str, Freigabe]) -> set[str]:
+    """Nur, was noch genau der freigegebene Zugang ist – und bei „behalten“ im Haupttresor belegt."""
+    pw = {e.id: e.pw_sha1 for e in tresor}
+    ok = set()
+    for fe in fremd:
+        f = frei.get(fe.ref)
+        if (f is not None and fe.loeschbar and fe.pw_sha1 and fe.pw_sha1 == f.pw_sha1 and fe.anzeige == f.anzeige
+                and fe.benutzer.strip().casefold() == f.benutzer.strip().casefold()
+                and (f.beleg_id is None or pw.get(f.beleg_id) == fe.pw_sha1)):
+            ok.add(fe.ref)
+    return ok
+
+
+def _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch, ausdruecklich=None) -> set[str]:
+    ok = (_erlaubte_refs(q, fremd, tresor, refs, mit_veralteten) if ausdruecklich is None
+          else _ausdrueckliche_refs(fremd, tresor, ausdruecklich) & set(refs))
     if abbruch is not None:
         abbruch.abgelehnt = set(refs) - ok
     return ok
@@ -218,6 +241,8 @@ def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str]) -> s
     for f in erg.funde:
         for k, ref in f.fundstellen:
             if k != q.schluessel or ref not in refs or (k, ref) in f.geschuetzt or ref in tresor_ids:
+                continue
+            if not aufraeumen.notiz_gesichert(f.notizen.get((k, ref), ""), [e for e in tresor if e.id in f.tresor_ids]):
                 continue
             if f.kategorie == abgleich.GLEICH:
                 fe = nach_ref.get(ref)
@@ -237,8 +262,10 @@ def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str]) -> s
 # ----------------------------------------------------------------------------- je Quelle
 def bereinigen(q: fremdquellen.Quelle, refs: list[str], umgang: str, gruppe: str, tresor: list,
                staerke_fn, hauptpasswort: str | None = None, mit_veralteten: bool | set[str] = False,
-               abbruch: fremdquellen.Abbruch | None = None, haupt=None) -> Bereinigt:
-    """haupt: Profil des Haupttresors – ist der Nebenspeicher in Wahrheit derselbe Tresor, wird
+               abbruch: fremdquellen.Abbruch | None = None, haupt=None,
+               ausdruecklich: dict[str, Freigabe] | None = None) -> Bereinigt:
+    """ausdruecklich: nur Browser, beim Auflösen – ref → Freigabe statt des Vergleichs.
+    haupt: Profil des Haupttresors – ist der Nebenspeicher in Wahrheit derselbe Tresor, wird
     nichts angefasst."""
     abbruch = abbruch or fremdquellen.Abbruch()
     if haupt is not None:
@@ -256,19 +283,21 @@ def bereinigen(q: fremdquellen.Quelle, refs: list[str], umgang: str, gruppe: str
         raise QuelleFehler(tr("Unbekannte Aktion – nichts bereinigt"))
     if umgang == UMGANG_MARKIEREN and q.art != "keepass":
         raise QuelleFehler(tr("Markieren geht nur bei KeePass"))
+    if ausdruecklich is not None and q.art not in ("firefox", "chromium"):
+        raise QuelleFehler(tr("Unbekannte Aktion – nichts bereinigt"))
     grund = laeuft(q)
     if grund:
         raise QuelleFehler(grund)
-    b = _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch)
+    b = _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch, ausdruecklich)
     b.abgelehnt = getattr(abbruch, "abgelehnt", set())
     return b
 
 
-def _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch) -> Bereinigt:
+def _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch, ausdruecklich=None) -> Bereinigt:
     if q.art == "firefox":
-        return _firefox(q, refs, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch)
+        return _firefox(q, refs, tresor, staerke_fn, hauptpasswort, mit_veralteten, abbruch, ausdruecklich)
     if q.art == "chromium":
-        return _chromium(q, refs, tresor, staerke_fn, mit_veralteten, abbruch)
+        return _chromium(q, refs, tresor, staerke_fn, mit_veralteten, abbruch, ausdruecklich)
     if q.art == "schluesselbund":
         return _schluesselbund(q, refs, tresor, staerke_fn, mit_veralteten, abbruch)
     if q.art == "keepass":
@@ -279,11 +308,11 @@ def _je_art(q, refs, umgang, gruppe, tresor, staerke_fn, hauptpasswort, mit_vera
     raise QuelleFehler(tr("Unbekannte Quelle {art}").format(art=q.art))
 
 
-def _firefox(q, refs, tresor, staerke_fn, hp, mit_veralteten, abbruch) -> Bereinigt:
+def _firefox(q, refs, tresor, staerke_fn, hp, mit_veralteten, abbruch, ausdruecklich=None) -> Bereinigt:
     pfad = os.path.join(q.pfad, "logins.json")
     stand = _datei_hash(pfad)
     fremd = q.lesen(staerke_fn, hp, abbruch)
-    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
+    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch, ausdruecklich)
     if not ok:
         return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
     abbruch.pruefen()
@@ -320,9 +349,9 @@ def _firefox(q, refs, tresor, staerke_fn, hp, mit_veralteten, abbruch) -> Berein
                                    n).format(n=n, quelle=q.name), sicherung, geaendert, rueck)
 
 
-def _chromium(q, refs, tresor, staerke_fn, mit_veralteten, abbruch) -> Bereinigt:
+def _chromium(q, refs, tresor, staerke_fn, mit_veralteten, abbruch, ausdruecklich=None) -> Bereinigt:
     fremd = q.lesen(staerke_fn, None, abbruch)
-    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch)
+    ok = _freigeben(q, fremd, tresor, refs, mit_veralteten, abbruch, ausdruecklich)
     if not ok:
         return Bereinigt(q.name, 0, tr("Nichts mehr zu bereinigen"))
     abbruch.pruefen()

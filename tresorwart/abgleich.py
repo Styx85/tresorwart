@@ -50,6 +50,7 @@ class Fund:
     fundstellen: list[tuple[str, str]] = field(default_factory=list)   # (Quelle.schluessel, ref)
     geschuetzt: set[tuple[str, str]] = field(default_factory=set)      # nie bereinigen
     gruppen: dict[tuple[str, str], str] = field(default_factory=dict)  # KeePass-Gruppe je Fundstelle
+    notizen: dict[tuple[str, str], str] = field(default_factory=dict)  # Prüfwert der Notiz je Fundstelle (Chromium)
     datum_belegt: bool = False                              # siehe FremdEintrag.datum_belegt
 
     @property
@@ -218,6 +219,8 @@ def abgleichen(tresor: list[Eintrag], fremd: list[FremdEintrag]) -> Ergebnis:
             alt.fundstellen.append((fe.quelle_id, fe.ref))
             if not fe.loeschbar:
                 alt.geschuetzt.add((fe.quelle_id, fe.ref))
+            if fe.notiz_sha1:
+                alt.notizen[(fe.quelle_id, fe.ref)] = fe.notiz_sha1
             if fe.gruppe:
                 alt.gruppen[(fe.quelle_id, fe.ref)] = fe.gruppe
         if not alt.name and fe.name:

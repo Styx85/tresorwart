@@ -183,7 +183,7 @@ class LokalClient:
         elif self.art == ART_CHROMIUM:
             zeilen, _n, _g = fremdquellen.chromium_zeilen(q)
             try:
-                for uri, benutzer, pw, geaendert, ref, _belegt in zeilen:
+                for uri, benutzer, pw, geaendert, ref, _belegt, _notiz in zeilen:
                     out.append(self._item(ref, urlsplit(uri).hostname or uri, benutzer, pw, [uri] if uri else [],
                                           geaendert))
             finally:

@@ -55,6 +55,7 @@ class FremdEintrag:
     # True: das Datum stammt sehr wahrscheinlich von einer Passwortänderung. False: womöglich nur Anlage, Import oder eine
     # andere Bearbeitung – das Passwort kann dann viel älter sein (EN: date may just be the import date)
     datum_belegt: bool = False
+    notiz_sha1: str = ""        # Chromium: Prüfwert der Notiz dazu ("" = keine, UNLESBAR = nicht lesbar)
     loeschbar: bool = True      # False: darf beim Bereinigen nie gelöscht werden (Programm-Zugangsdaten)
 
     @cached_property
@@ -94,6 +95,7 @@ class Klartext:
     name: str = ""
     notizen: str | None = field(default=None, repr=False)
     totp: str | None = field(default=None, repr=False)
+    notiz_unlesbar: bool = False            # es gibt dort eine Notiz, die sich nicht entschlüsseln lässt
 
     def leeren(self):
         self.passwort = ""
@@ -681,10 +683,39 @@ def _chromium_v11_passwort(app: str, cancellable=None) -> bytes | None:
     return None
 
 
+UNLESBAR = "?"
+
+
+def _chromium_notizen(con) -> list[tuple[int, bytes]]:
+    """(Zeile des Zugangs, verschlüsselte Notiz); ältere Browser haben die Tabelle nicht."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_notes'").fetchone():
+        return []
+    return [(z, bytes(w or b"")) for z, w in con.execute("SELECT parent_id, value FROM password_notes")]
+
+
+def _notiz_text(notizen: list[bytes], schluessel) -> tuple[str | None, bool]:
+    """(Text, ist etwas unlesbar?)"""
+    texte, unlesbar = [], False
+    for n in notizen:
+        try:
+            t = _chromium_entschluesseln(n, schluessel)
+        except ValueError:                         # beschädigt
+            t = None
+        unlesbar = unlesbar or t is None
+        if t:
+            texte.append(t)
+    return "\n\n".join(texte) or None, unlesbar
+
+
+def _notiz_pruefwert(text: str | None, unlesbar: bool) -> str:
+    from tresorwart.modell import notiz_sha1
+    return UNLESBAR if unlesbar else notiz_sha1(text)
+
+
 def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None = None,
                     dateien=("Login Data", "Login Data For Account")):
-    """Alle Zugänge entschlüsselt: [(uri, benutzer, passwort, geändert, ref, Datum belegt)], Anzahl
-    unlesbar, Grund. Der Aufrufer muss die Liste nach Gebrauch leeren."""
+    """Alle Zugänge entschlüsselt: [(uri, benutzer, passwort, geändert, ref, Datum belegt,
+    Notiz-Prüfwert)], Anzahl unlesbar, Grund. Der Aufrufer muss die Liste nach Gebrauch leeren."""
     abbruch = abbruch or Abbruch()
     if v11_passwort is None:
         def v11_passwort(app):
@@ -693,6 +724,7 @@ def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None =
     tmp = _privates_verzeichnis()
     try:
         zeilen = []
+        notizen: dict[str, list[bytes]] = {}
         for dateiname in dateien:
             quelle_db = profil / dateiname
             if not quelle_db.is_file():
@@ -710,6 +742,8 @@ def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None =
                     zeilen += con.execute(
                         f"SELECT origin_url, username_value, password_value, {zeit}, date_created, "  # noqa: S608
                         "? || '#' || rowid FROM logins WHERE blacklisted_by_user = 0", (dateiname,)).fetchall()
+                    for zeile, wert in _chromium_notizen(con):
+                        notizen.setdefault(f"{dateiname}#{zeile}", []).append(wert)
                 finally:
                     con.close()
             except sqlite3.Error as e:
@@ -721,7 +755,7 @@ def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None =
 
     schluessel = {b"v10": _chromium_schluessel(b"peanuts")}
     ohne_v11 = False
-    if any(bytes(z[2] or b"")[:3] == b"v11" for z in zeilen):
+    if any(w[:3] == b"v11" for w in [bytes(z[2] or b"") for z in zeilen] + [n for ns in notizen.values() for n in ns]):
         pw = v11_passwort(quelle.app)
         abbruch.pruefen()
         if pw is None:
@@ -736,7 +770,8 @@ def chromium_zeilen(quelle: Quelle, v11_passwort=None, abbruch: Abbruch | None =
             continue
         out.append((uri, benutzer, pw, _webkit_zeit(geaendert) or _webkit_zeit(angelegt), ref,
                     # beim Import sind beide Zeiten gleich; eine Minute Luft
-                    bool(geaendert and angelegt and geaendert - angelegt > 60_000_000)))
+                    bool(geaendert and angelegt and geaendert - angelegt > 60_000_000),
+                    _notiz_pruefwert(*_notiz_text(notizen.get(ref, []), schluessel))))
         pw = None  # noqa: F841
     zeilen.clear()
     grund = _GRUND_OHNE_SCHLUESSEL if ohne_v11 else _GRUND_UNLESBAR
@@ -751,10 +786,10 @@ def chromium_lesen(quelle: Quelle, staerke_fn, v11_passwort=None,
     zeilen, unlesbar, grund = chromium_zeilen(quelle, v11_passwort, abbruch)
     try:
         out = []
-        for uri, benutzer, pw, geaendert, ref, belegt in zeilen:
+        for uri, benutzer, pw, geaendert, ref, belegt, notiz in zeilen:
             out.append(_eintrag(quelle.name, uri, benutzer, pw, geaendert, staerke_fn, quelle_id=quelle.schluessel,
                                 ref=ref))
-            out[-1].datum_belegt = belegt
+            out[-1].datum_belegt, out[-1].notiz_sha1 = belegt, notiz
     finally:
         zeilen.clear()
     if unlesbar:
@@ -783,6 +818,7 @@ def chromium_klartext(quelle: Quelle, ref: str, abbruch: Abbruch, v11_passwort=N
         try:
             z = con.execute("SELECT origin_url, username_value, password_value FROM logins WHERE rowid = ?",
                             (int(rowid),)).fetchone()
+            notizen = [w for zeile, w in _chromium_notizen(con) if zeile == int(rowid)]
         finally:
             con.close()
     except (OSError, sqlite3.Error) as e:
@@ -793,7 +829,7 @@ def chromium_klartext(quelle: Quelle, ref: str, abbruch: Abbruch, v11_passwort=N
         raise QuelleFehler(tr("{quelle}: Zugang nicht mehr da – bitte neu einlesen").format(quelle=quelle.name))
     wert = bytes(z[2] or b"")
     schluessel = {b"v10": _chromium_schluessel(b"peanuts")}
-    if wert[:3] == b"v11":
+    if any(w[:3] == b"v11" for w in (wert, *notizen)):
         pw = (v11_passwort or (lambda app: _chromium_v11_passwort(app, abbruch.cancellable)))(quelle.app)
         abbruch.pruefen()
         if pw is None:
@@ -803,7 +839,9 @@ def chromium_klartext(quelle: Quelle, ref: str, abbruch: Abbruch, v11_passwort=N
     klar = _chromium_entschluesseln(wert, schluessel)
     if klar is None:
         raise QuelleFehler(tr("{quelle}: nicht entschlüsselbar").format(quelle=quelle.name))
-    return Klartext(z[1] or "", klar, [z[0]] if z[0] else [])
+    k = Klartext(z[1] or "", klar, [z[0]] if z[0] else [])
+    k.notizen, k.notiz_unlesbar = _notiz_text(notizen, schluessel)
+    return k
 
 
 # ----------------------------------------------------------------------------- Schlüsselbund
