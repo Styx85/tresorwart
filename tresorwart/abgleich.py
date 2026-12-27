@@ -52,10 +52,27 @@ class Fund:
     gruppen: dict[tuple[str, str], str] = field(default_factory=dict)  # KeePass-Gruppe je Fundstelle
     beiwerk: dict[tuple[str, str], frozenset[str]] = field(default_factory=dict)  # je Fundstelle (modell.merkmale)
     datum_belegt: bool = False                              # siehe FremdEintrag.datum_belegt
+    # True: im Tresor passt nur die Domain (login.a.example/shop.a.example) – vielleicht ein anderes Konto
+    # EN: only the domain matches – may be a different account
+    andere_adresse: bool = False
 
     @property
     def schluessel(self) -> str:
-        return f"{self.kategorie}|{self.anzeige}|{_norm(self.benutzer)}|{self.pw_sha1}"
+        # fehlt der Zugang ganz, wird aus allen Ports ein Eintrag; sonst zählt jede Adresse für sich
+        seite = "" if self.kategorie == FEHLT else domains.adresse(self.uri)
+        return f"{self.kategorie}|{self.anzeige}|{seite}|{_norm(self.benutzer)}|{self.pw_sha1}"
+
+    @property
+    def nur_einzeln(self) -> bool:
+        """Passwort nie gesammelt übernehmen: Adresse passt nicht genau, oder der Benutzer ist unbekannt."""
+        return self.andere_adresse or not _norm(self.benutzer)
+
+    @property
+    def ignorier_texte(self) -> list[str]:
+        """Ignoriert bleibt ein Fund auch, wenn er inzwischen anders einsortiert wird (fehlt/neuer/abweichend).
+        EN: an ignored find stays ignored if it is merely classified differently."""
+        rest = self.ignorier_text.split("|", 1)[1]
+        return [f"{k}|{rest}" for k in (FEHLT, NEUER, ABWEICHEND)]
 
     @property
     def ignorier_text(self) -> str:
@@ -88,10 +105,15 @@ class Ergebnis:
 
 
 def _passende(fe: FremdEintrag, nach_domain: dict[str, list[Eintrag]]) -> list[Eintrag]:
+    """Einträge mit gleicher Domain und gleichem Benutzer; gibt es welche mit genau dieser Adresse, nur die."""
     kandidaten = nach_domain.get(fe.domain or "", [])
-    if not _norm(fe.benutzer):
-        return kandidaten
-    return [e for e in kandidaten if _norm(e.benutzer) == _norm(fe.benutzer)]
+    if _norm(fe.benutzer):
+        kandidaten = [e for e in kandidaten if _norm(e.benutzer) == _norm(fe.benutzer)]
+    return [e for e in kandidaten if _gleiche_adresse(fe.uri, e)] or kandidaten
+
+
+def _gleiche_adresse(uri: str, e: Eintrag) -> bool:
+    return domains.adresse(uri) in e.adressen
 
 
 def _kategorie(fe: FremdEintrag, passende: list[Eintrag]) -> str:
@@ -122,6 +144,7 @@ def nachziehen(funde: list[Fund], tresor: list[Eintrag]) -> None:
         passende = [nach_id[i] for i in f.tresor_ids if i in nach_id]
         if f.kategorie in (NEUER, ABWEICHEND, GLEICH) and passende:
             f.kategorie = _gegen_tresor(f, passende)
+            f.andere_adresse = not any(_gleiche_adresse(f.uri, e) for e in passende)
 
 
 def juengere(fund: Fund, funde: list[Fund], ignoriert=lambda _f: False) -> list[Fund]:
@@ -129,6 +152,8 @@ def juengere(fund: Fund, funde: list[Fund], ignoriert=lambda _f: False) -> list[
     Ein bloßes Importdatum zählt nicht, sonst verdrängte ein frisch importiertes altes Passwort das richtige."""
     ids = set(fund.tresor_ids)
     return [x for x in funde if x is not fund and x.kategorie == NEUER and x.datum_belegt and x.pw_sha1 != fund.pw_sha1
+            # womöglich ein anderes Konto: hält nur Funde derselben Adresse auf
+            and (not x.andere_adresse or domains.adresse(x.uri) == domains.adresse(fund.uri))
             and ids & set(x.tresor_ids) and x.geaendert and (fund.geaendert is None or x.geaendert > fund.geaendert)
             and not ignoriert(x)]
 
@@ -188,7 +213,7 @@ def eindeutig(gruppe: list[Eintrag]) -> bool:
             and all(_norm(e.benutzer) for e in gruppe)
             # dieselben Adressen: a.myfritz.net/b.myfritz.net oder eigene Subdomains sind oft verschiedene Konten
             # EN: identical hosts: a.myfritz.net/b.myfritz.net or own subdomains are often different accounts
-            and len(hosts) == 1 and bool(gruppe[0].hosts)
+            and len(hosts) == 1 and len({e.adressen for e in gruppe}) == 1 and bool(gruppe[0].hosts)
             and not any(domains.ist_lokal(h) for h in gruppe[0].hosts)
             and not any(e.hat_passkey or e.hat_anhang or e.geteilt for e in gruppe))
 
@@ -207,7 +232,8 @@ def abgleichen(tresor: list[Eintrag], fremd: list[FremdEintrag]) -> Ergebnis:
         passende = _passende(fe, nach_domain)
         kat = _kategorie(fe, passende)
         f = Fund(kat, fe.anzeige, fe.uri, fe.benutzer, fe.pw_sha1, fe.staerke, fe.geaendert,
-                 tresor_ids=[e.id for e in passende], name=fe.name, datum_belegt=fe.datum_belegt)
+                 tresor_ids=[e.id for e in passende], name=fe.name, datum_belegt=fe.datum_belegt,
+                 andere_adresse=bool(passende) and not any(_gleiche_adresse(fe.uri, e) for e in passende))
         alt = funde.get(f.schluessel)
         if alt is None:
             funde[f.schluessel] = alt = f

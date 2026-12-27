@@ -9,6 +9,7 @@ gegen den Prüfwert vom Abgleich geprüft und gleich nach dem Schreiben wieder v
 
 from __future__ import annotations
 
+import weakref
 from datetime import date
 
 from gi.repository import Adw, GLib, Gtk, Pango
@@ -63,8 +64,20 @@ _REST_GRUND = {
     aufraeumen.UEBERHOLT: tr("ein anderer Speicher hat ein jüngeres Passwort"),
     aufraeumen.NUR_IMPORT: tr("vielleicht neuer, Datum unsicher"), aufraeumen.GESCHUETZT: tr("geschützt"),
     aufraeumen.MIT_BEIWERK: tr("die Notiz dazu fehlt im Haupttresor"),
-    aufraeumen.UNKLAR: tr("nicht eindeutig"), "veraltet": tr("veraltet, der Haupttresor hat ein jüngeres Passwort"),
+    aufraeumen.UNKLAR: tr("nicht eindeutig (Adresse, Benutzer oder Datum)"), "veraltet": tr("veraltet, der Haupttresor hat ein jüngeres Passwort"),
 }
+
+
+def _beim_schliessen_freigeben(dlg: Adw.Dialog):
+    """Inhalt eines geschlossenen Dialogs loslassen: seine Rückrufe halten ihn sonst samt Einträgen im Speicher.
+    EN: drop the content of a closed dialog, its callbacks would keep it (and the entries) alive."""
+    def zu(d):
+        from tresorwart.fenster import felder_leeren
+        kind = d.get_child()
+        if kind is not None:
+            felder_leeren(kind)
+        GLib.idle_add(lambda: (d.set_child(None), False)[1])
+    dlg.connect("closed", zu)
 
 
 class AbgleichSeite:
@@ -85,6 +98,7 @@ class AbgleichSeite:
         self.ziel: schreiben.Ziel | None = None
         self.schreibt = False
         self._aktion_abbruch: fremdquellen.Abbruch | None = None
+        self._ign_werte: dict[str, str] = {}    # Fund-Text → Prüfwert, bis zum Sperren
         self._gen = 0                           # zählt Sperren/Kontowechsel – ältere Ergebnisse verwerfen
         self.bereinigt: list[bereinigen.Bereinigt] = []   # für Rückgängig (Sicherungen im RAM)
         self.geblieben: set[tuple[str, str]] = set()    # nach strenger Prüfung nicht gelöscht
@@ -120,7 +134,8 @@ class AbgleichSeite:
         konten = [] if self.f.demo else fremdquellen.konten_quellen(ausser=self.f.profil.name)
         from tresorwart.lokaler_tresor import ist_selber_speicher
         # der geöffnete Browser/Schlüsselbund ist selbst der Tresor – nie zugleich Nebenspeicher
-        gefunden = [q for q in fremdquellen.finden() if not ist_selber_speicher(q, self.f.profil)]
+        # Vorführung: nie die echten Browser und Schlüsselbünde dieses Rechners anbieten
+        gefunden = [q for q in ([] if self.f.demo else fremdquellen.finden()) if not ist_selber_speicher(q, self.f.profil)]
         # KeePass-Konten vor dem Schlüsselbund
         self.quellen = [q for q in gefunden if q.art != "schluesselbund"] + konten + \
             [q for q in gefunden if q.art == "schluesselbund"]
@@ -143,6 +158,7 @@ class AbgleichSeite:
         if self._abbruch is not None:
             self._abbruch.abbrechen()
         self._gen += 1
+        self._ign_werte = {}
         if self._aktion_abbruch is not None:
             self._aktion_abbruch.abbrechen()
         if self.ziel is not None:
@@ -247,8 +263,12 @@ class AbgleichSeite:
         self.f.inhalt_scroll.set_child(seite)
         self._seite = seite
         if self._stand:
+            # nur schwach halten: Seite → Roller → Funktion → Seite wäre ein Kreis, den Python nicht auflöst
+            # EN: weak reference only, otherwise page → scroller → closure → page is never freed
+            schwach = weakref.ref(seite)
+
             def angeordnet(adj):                 # erst danach ist die Seite hoch genug
-                if seite is self._seite and self._stand and adj.get_upper() > adj.get_page_size() > 0:
+                if schwach() is self._seite and self._stand and adj.get_upper() > adj.get_page_size() > 0:
                     stand, self._stand = self._stand, 0.0
                     adj.set_value(stand)
             _roller(seite).connect("changed", angeordnet)
@@ -258,7 +278,7 @@ class AbgleichSeite:
     def _sammelbar(self, fund: abgleich.Fund) -> bool:
         if not (self.darf_schreiben and fund.fundstellen and fund.kategorie in SAMMEL_KATEGORIEN):
             return False
-        return fund.kategorie == abgleich.FEHLT or (fund.datum_belegt and len(self._ziele(fund)) == 1)
+        return fund.kategorie == abgleich.FEHLT or (fund.datum_belegt and not fund.nur_einzeln and len(self._ziele(fund)) == 1)
 
     def _ziele(self, fund: abgleich.Fund) -> list[str]:
         """Passende Einträge, die es noch gibt (nach dem Zusammenführen liegen manche im Papierkorb)."""
@@ -269,7 +289,7 @@ class AbgleichSeite:
 
     def _sammel_kopf(self, kat: str, funde: list[abgleich.Fund]) -> Gtk.Widget:
         box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        alle = [f for f in funde if self._sammelbar(f) and self._ign(f) not in self.allgemein.ignoriert]
+        alle = [f for f in funde if self._sammelbar(f) and not self._ignoriert(f)]
         gew = Gtk.Button(css_classes=["flat"], valign=Gtk.Align.CENTER)
         gew.connect("clicked", lambda *_: self._sammeln(kat, [f for f in self.auswahl.values() if f.kategorie == kat]))
         self._sammel_knoepfe[kat] = gew
@@ -301,7 +321,7 @@ class AbgleichSeite:
         self._sammel_knoepfe_setzen(fund.kategorie)
 
     def _sammeln(self, kat: str, funde: list[abgleich.Fund]):
-        funde = [f for f in funde if self._sammelbar(f) and self._ign(f) not in self.allgemein.ignoriert]
+        funde = [f for f in funde if self._sammelbar(f) and not self._ignoriert(f)]
         if not funde:
             return
         if kat == abgleich.FEHLT:
@@ -354,8 +374,14 @@ class AbgleichSeite:
                     k.set_tooltip_text(tr("Mehrere passende Einträge – erst die Dubletten zusammenführen"))
                     k.set_sensitive(False)
                 r.add_suffix(k)
+        if self.darf_schreiben and fund.fundstellen and fund.andere_adresse:
+            k = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                           tooltip_text=tr("Andere Adresse als im Haupttresor: als neuen Eintrag übernehmen"))
+            k.connect("clicked", lambda *_: self.uebernehmen_fragen([fund]))
+            k.set_sensitive(not self.schreibt)
+            r.add_suffix(k)
         if fund.kategorie in (abgleich.FEHLT, abgleich.NEUER, abgleich.ABWEICHEND):
-            ign = self._ign(fund) in self.allgemein.ignoriert
+            ign = self._ignoriert(fund)
             k = Gtk.Button(icon_name="view-reveal-symbolic" if ign else "view-conceal-symbolic",
                            tooltip_text=tr("Wieder anzeigen") if ign else tr("Ignorieren (ausblenden)"),
                            valign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -366,18 +392,25 @@ class AbgleichSeite:
     def _ign(self, fund: abgleich.Fund) -> str:
         return self.allgemein.ignorier_schluessel(fund.ignorier_text)
 
+    def _ignoriert(self, fund: abgleich.Fund) -> bool:
+        liste = self.allgemein.ignoriert
+        if not liste:
+            return False
+        for t in fund.ignorier_texte:
+            if t not in self._ign_werte:         # sonst je Fund und Seitenaufbau dreimal die Schlüsseldatei lesen
+                self._ign_werte[t] = self.allgemein.ignorier_schluessel(t)
+        return any(self._ign_werte[t] in liste for t in fund.ignorier_texte)
+
     def _spaeter_zeigen(self):
         """Seite erst nach dem laufenden Signal neu aufbauen (der auslösende Knopf wird ersetzt)."""
         GLib.idle_add(lambda: (self.zeigen() if self.f.inhalt_titel.get_title() == SEITENTITEL else None,
                                False)[1])
 
     def _ignorieren(self, fund: abgleich.Fund, an: bool):
-        k = self._ign(fund)
-        ids = list(self.allgemein.ignoriert)
-        if an and k not in ids:
-            ids.append(k)
-        elif not an and k in ids:
-            ids.remove(k)
+        alle = {self.allgemein.ignorier_schluessel(t) for t in fund.ignorier_texte}
+        ids = [i for i in self.allgemein.ignoriert if i not in alle]
+        if an:
+            ids.append(self._ign(fund))
         self.allgemein.ignoriert = ids
         self.allgemein.speichern()
         if an:
@@ -388,14 +421,12 @@ class AbgleichSeite:
         funde = self.ergebnis.von(kat)
         if self.ignorierte_zeigen or kat in (abgleich.GLEICH, abgleich.OHNE_ADRESSE):
             return funde
-        ign = set(self.allgemein.ignoriert)
-        return [f for f in funde if self._ign(f) not in ign]
+        return [f for f in funde if not self._ignoriert(f)]
 
     def _anzahl_ignoriert(self) -> int:
-        ign = set(self.allgemein.ignoriert)
         return sum(1 for f in self.ergebnis.funde
                    if f.kategorie in (abgleich.FEHLT, abgleich.NEUER, abgleich.ABWEICHEND)
-                   and self._ign(f) in ign)
+                   and self._ignoriert(f))
 
     def _ergebnis_zeigen(self, seite: Adw.PreferencesPage):
         erg = self.ergebnis
@@ -489,8 +520,9 @@ class AbgleichSeite:
                         and not q.extra.get("schluesseldatei")}
         for feld in self._hp_felder.values():
             feld.set_text("")
-        lauf = self.f.lauf
-        tresor = list(self.f.eintraege)
+        from tresorwart.fenster import im_hintergrund
+        gen = self._gen                    # nur Sperren/Kontowechsel verwirft das Ergebnis
+        stand = self.f.eintraege
         staerke_fn = self.f.staerke_fn
         abbruch = self._abbruch = fremdquellen.Abbruch()
         self.laeuft = True
@@ -512,29 +544,34 @@ class AbgleichSeite:
                     fehler[q.schluessel] = tr("nicht lesbar ({fehler})").format(fehler=type(e).__name__)
             hauptpw.clear()
             if abbruch.abgebrochen:
-                tresor.clear()
                 return None
             zaehl = {}
             for fe in fremd:
                 zaehl[fe.quelle] = zaehl.get(fe.quelle, 0) + 1
-            return abgleich.abgleichen(tresor, fremd), fehler, hp_noetig, zaehl
+            return abgleich.abgleichen(stand, fremd), fehler, hp_noetig, zaehl, fremd
 
         def ende():
             if self._abbruch is abbruch:
                 self._abbruch = None
                 self.laeuft = False
-            tresor.clear()
 
         def sichtbar() -> bool:
             return self.f.inhalt_titel.get_title() == SEITENTITEL and self.f.bw.entsperrt
 
         def fertig(erg):
+            nonlocal stand
+            if gen == self._gen and erg is not None and stand is not self.f.eintraege and self.f.eintraege:
+                # Tresor inzwischen neu eingelesen: mit den neuen Einträgen vergleichen
+                # EN: vault was reloaded meanwhile: compare against the new entries
+                stand = neu = self.f.eintraege
+                im_hintergrund(lambda: (abgleich.abgleichen(neu, erg[-1]), *erg[1:]), fertig, fehlgeschlagen)
+                return
             ende()
-            if lauf != self.f.lauf or erg is None:
+            if gen != self._gen or erg is None:
                 if sichtbar():
                     self.zeigen()
                 return
-            self.ergebnis, self.fehler, self.hauptpw_noetig, zaehl = erg
+            self.ergebnis, self.fehler, self.hauptpw_noetig, zaehl, _fremd = erg
             self.geblieben.clear()
             self.gelesen = {q.schluessel for q in gewaehlt if q.schluessel not in self.fehler}
             self.auswahl.clear()
@@ -552,11 +589,13 @@ class AbgleichSeite:
             elif self.f._auf_uebersicht and self.f.ausgewaehlt is None and self.f.bw.entsperrt:
                 self.f._uebersicht_zeigen()      # Zusammenfassung „Andere Speicher“ aktualisieren
             hashes = [fu.pw_sha1 for fu in self.ergebnis.funde if fu.pw_sha1]
-            from tresorwart.fenster import im_hintergrund
-            im_hintergrund(lambda: self.f.hibp.pruefe(hashes), lecks_da, lambda _e: None)
+            ergebnis = self.ergebnis
+            halt = self.f.hibp.halt
+            im_hintergrund(lambda: self.f.hibp.pruefe(hashes, halt),
+                           lambda lecks: lecks_da(lecks) if self.ergebnis is ergebnis else None, lambda _e: None)
 
         def lecks_da(lecks):
-            if lauf != self.f.lauf or self.ergebnis is None:
+            if gen != self._gen or lecks is None:
                 return
             self.lecks = lecks
             if sichtbar():
@@ -564,13 +603,12 @@ class AbgleichSeite:
 
         def fehlgeschlagen(e):
             ende()
-            if lauf != self.f.lauf:
+            if gen != self._gen:
                 return
             self.f._toast(tr("Abgleich fehlgeschlagen ({fehler})").format(fehler=type(e).__name__))
             if sichtbar():
                 self.zeigen()
 
-        from tresorwart.fenster import im_hintergrund
         im_hintergrund(arbeit, fertig, fehlgeschlagen)
 
 
@@ -640,6 +678,8 @@ class AbgleichSeite:
                         los(pws)
             finally:
                 pws.clear()
+                felder.clear()
+                GLib.idle_add(lambda: (d.set_extra_child(None), False)[1])      # Felder freigeben
         d.connect("response", antwort)
         d.present(self.f)
         return d
@@ -664,6 +704,13 @@ class AbgleichSeite:
             self.f._einlesen(synchronisieren=False)
             self._spaeter_zeigen()
 
+    def _ausfall_melden(self, gen: int, n: int):
+        """Verbindung während einer Änderung verloren: sperren und sagen, was schon gespeichert ist.
+        Nach gewolltem Sperren (andere Generation) nichts melden."""
+        if gen == self._gen:
+            self.f.ausfall_pruefen(ntr("{n} Änderung war schon gespeichert.", "{n} Änderungen waren schon gespeichert.",
+                                       n).format(n=n) if n > 0 else "")
+
     def _ausfuehren(self, ziel: schreiben.Ziel, arbeit, erledigt, wiederholen, rueck=None, gesamt: int = 0,
                     titel: str = ""):
         """arbeit(abbruch) im bw-Faden; erledigt(ergebnis) danach im Hauptfaden. Alles, was den
@@ -684,7 +731,8 @@ class AbgleichSeite:
 
         def fertig(erg):
             ende()
-            if not self._gueltig(gen):
+            if not self._gueltig(gen):        # geschrieben, aber beim Sync danach ausgefallen
+                self._ausfall_melden(gen, ziel.zaehler - marke)
                 return
             erledigt(erg)
             self._rueck_toast(ziel, ziel.seit(marke), rueck, gesamt=ziel.zaehler - marke)
@@ -693,6 +741,7 @@ class AbgleichSeite:
         def fehler(e):
             ende()
             if not self._gueltig(gen):
+                self._ausfall_melden(gen, ziel.zaehler - marke)
                 return
             teil = getattr(e, "teilweise", None)
             if teil:
@@ -778,6 +827,8 @@ class AbgleichSeite:
             rest = [a for a in aktionen if any(a is x for x in offen)]
             if rest and len(rest) < len(aktionen):
                 self._rueck_toast(ziel, rest, rueck, tr("Teilweise rückgängig ({grund}) – Rest erneut versuchen?").format(grund=grund))
+            elif rest:                 # erneut versuchen lassen: ein zweiter Anlauf macht beim Rest weiter
+                self._rueck_toast(ziel, rest, rueck, tr("Rückgängig fehlgeschlagen: {grund}").format(grund=grund))
             else:
                 self.f._toast(tr("Rückgängig fehlgeschlagen: {grund}").format(grund=grund))
             self._neu_einlesen(gen)
@@ -787,14 +838,20 @@ class AbgleichSeite:
     # --- übernehmen (fehlt im Haupttresor)
     @staticmethod
     def _zugang(f: abgleich.Fund) -> tuple[str, str]:
-        return f.anzeige.casefold(), (f.benutzer or "").strip().casefold()
+        return domains.adresse(f.uri) or f.anzeige.casefold(), (f.benutzer or "").strip().casefold()
 
-    def _geschwister(self, f: abgleich.Fund) -> list[abgleich.Fund]:
-        """Andere Fundstellen derselben Seite + desselben Benutzers (anderes Passwort)."""
+    @staticmethod
+    def _neu_moeglich(f: abgleich.Fund) -> bool:
+        """Fehlt ganz, oder im Tresor gibt es nur eine andere Adresse derselben Domain."""
+        return f.kategorie == abgleich.FEHLT or f.andere_adresse
+
+    def _geschwister(self, f: abgleich.Fund, mit_ignorierten: bool = False) -> list[abgleich.Fund]:
+        """Andere Fundstellen derselben Seite + desselben Benutzers (anderes Passwort).
+        Ignorierte werden nie angeboten, nach der Übernahme aber mit eingeordnet."""
         if self.ergebnis is None:
             return []
-        return [x for x in self.ergebnis.funde if x is not f and x.kategorie == abgleich.FEHLT
-                and self._zugang(x) == self._zugang(f)]
+        return [x for x in self.ergebnis.funde if x is not f and self._neu_moeglich(x)
+                and (mit_ignorierten or not self._ignoriert(x)) and self._zugang(x) == self._zugang(f)]
 
     def _sync_warnung(self) -> str:
         """Browser als Haupttresor: deren Synchronisierung sieht Änderungen an den Dateien evtl. nicht."""
@@ -813,7 +870,7 @@ class AbgleichSeite:
         for f in funde:
             alle += [x for x in self._geschwister(f) if x not in alle]
         for f in alle:
-            if f.kategorie != abgleich.FEHLT:
+            if not self._neu_moeglich(f):
                 continue
             alt = beste.get(self._zugang(f))
             if alt is None or (f.geaendert and (alt.geaendert is None or f.geaendert > alt.geaendert)):
@@ -870,11 +927,11 @@ class AbgleichSeite:
                 return
 
             def arbeit(abbruch):
-                fertig = []
+                fertig, stapel = [], fremdquellen.Stapel()
                 try:
                     for f, q, ref in stellen:
                         abbruch.schritt()
-                        k = q.klartext(ref, pws.get(q.schluessel), abbruch, pw_sha1=f.pw_sha1)
+                        k = q.klartext(ref, pws.get(q.schluessel), abbruch, pw_sha1=f.pw_sha1, stapel=stapel)
                         try:
                             abbruch.pruefen()
                             u = schreiben.Uebernahme(k.name or f.name or f.anzeige, k.benutzer, k.passwort,
@@ -891,6 +948,7 @@ class AbgleichSeite:
                     e.teilweise = fertig
                     raise
                 finally:
+                    stapel.__exit__()
                     pws.clear()
                 return fertig
 
@@ -898,9 +956,10 @@ class AbgleichSeite:
 
             def erledigt(paare):
                 for f, a in paare:
-                    for x in [f, *self._geschwister(f)]:
+                    andere = self._geschwister(f, mit_ignorierten=True)
+                    for x in [f, *andere]:
                         alt.setdefault(id(x), (x, x.kategorie, list(x.tresor_ids)))
-                    for x in self._geschwister(f):
+                    for x in andere:
                         # gegen den neuen Eintrag: jüngere Fundstelle = neuer, sonst abweichend
                         x.kategorie = abgleich.NEUER if (x.geaendert and f.geaendert and x.geaendert > f.geaendert) \
                             else abgleich.ABWEICHEND
@@ -913,7 +972,7 @@ class AbgleichSeite:
                     x.kategorie, x.tresor_ids = kat, ids
 
             self._ausfuehren(ziel, arbeit, erledigt,
-                             lambda t: self.uebernehmen_fragen([f for f in funde if f.kategorie == abgleich.FEHLT], t),
+                             lambda t: self.uebernehmen_fragen([f for f in funde if self._neu_moeglich(f)], t),
                              rueck, gesamt=len(stellen))
         # Übersetzer: Knopf im Bestätigungsdialog, übernimmt die Zugänge in den Haupttresor
         self._bestaetigen(tr("In den Haupttresor übernehmen?"), text, self._pw_quellen(q for _, q, _ in stellen), los,
@@ -936,8 +995,7 @@ class AbgleichSeite:
             + [(e.id, f.pw_sha1, f.geaendert, f.datum_belegt) for f, e in paare])
 
     def _juengere(self, fund: abgleich.Fund) -> list[abgleich.Fund]:
-        ign = set(self.allgemein.ignoriert)
-        return abgleich.juengere(fund, self.ergebnis.funde if self.ergebnis else [], lambda f: self._ign(f) in ign)
+        return abgleich.juengere(fund, self.ergebnis.funde if self.ergebnis else [], self._ignoriert)
 
     def _juengere_anderswo(self, fund: abgleich.Fund) -> bool:
         """Nie ein älteres Passwort übernehmen, solange ein anderer Speicher ein jüngeres hat: der Eintrag
@@ -983,6 +1041,11 @@ class AbgleichSeite:
         elif not fund.datum_belegt:
             text += "\n\n" + tr("Achtung: Das Datum kann auch nur der Tag eines Imports sein. Bitte erst prüfen, "
                                 "welches Passwort noch gilt.")
+        if fund.andere_adresse:
+            text += "\n\n" + tr("Achtung: Die Adressen sind verschieden, es kann ein anderes Konto oder Gerät sein. "
+                                "Quelle: {quelle}, Haupttresor: {tresor}").format(
+                                    quelle=domains.adresse(fund.uri) or fund.anzeige,
+                                    tresor=", ".join(sorted(ziel_e.adressen)[:4]))
         ziel = self._ziel()
 
         def los(pws):
@@ -1019,7 +1082,7 @@ class AbgleichSeite:
         stellen = []
         for f in funde:
             # bloßes Importdatum: das Passwort kann älter sein als das im Haupttresor → nur einzeln
-            if f.kategorie != abgleich.NEUER or not f.datum_belegt or len(self._ziele(f)) != 1:
+            if f.kategorie != abgleich.NEUER or not f.datum_belegt or f.nur_einzeln or len(self._ziele(f)) != 1:
                 continue
             q, ref = self._fundstelle(f)
             ziel_e = next((e for e in self.f.eintraege if e.id == self._ziele(f)[0]), None)
@@ -1076,28 +1139,38 @@ class AbgleichSeite:
             pws = dict(pws)
             if not self._ersetzen_merken([(f, e) for f, _, _, e in stellen]):
                 return
+            von_hand: list[str] = []
 
             def arbeit(abbruch):
-                fertig = []
+                fertig, stapel = [], fremdquellen.Stapel()
                 try:
                     for f, q, ref, ziel_e in stellen:
                         abbruch.schritt()
-                        k = q.klartext(ref, pws.get(q.schluessel), abbruch, pw_sha1=f.pw_sha1)
+                        k = q.klartext(ref, pws.get(q.schluessel), abbruch, pw_sha1=f.pw_sha1, stapel=stapel)
                         try:
                             abbruch.pruefen()
                             fertig.append((f, ziel.passwort_ersetzen(ziel_e.id, k.passwort, k.uris,
                                                                     erwartet_sha1=ziel_e.pw_sha1)))
+                        except schreiben.VonHandNoetig:
+                            if len(stellen) == 1:
+                                raise
+                            von_hand.append(ziel_e.name)       # diesen auslassen, den Rest weiter ersetzen
                         finally:
                             k.leeren()
                 except Exception as e:
                     e.teilweise = fertig
                     raise
                 finally:
+                    stapel.__exit__()
                     pws.clear()
                 return fertig
             vorher = {id(f): (f, f.kategorie, list(f.tresor_ids)) for f, _, _, _ in stellen}
 
             def erledigt(paare):
+                if von_hand:
+                    self.f._toast(ntr("{n} Eintrag ausgelassen, bitte von Hand ändern: {namen}",
+                                      "{n} Einträge ausgelassen, bitte von Hand ändern: {namen}", len(von_hand)).format(
+                                          n=len(von_hand), namen=", ".join(von_hand[:3])))
                 for f, _a in paare:
                     f.kategorie = abgleich.GLEICH
                     self.auswahl.pop(id(f), None)
@@ -1383,6 +1456,7 @@ class AbgleichSeite:
         tv.add_bottom_bar(leiste)
         dlg = Adw.Dialog(title=tr("Dubletten zusammenführen"), child=tv,
                          content_width=min(1200, 460 + 260 * n), content_height=640)
+        _beim_schliessen_freigeben(dlg)
         gen = self._gen
 
         def los(*_a):
@@ -1441,6 +1515,7 @@ class AbgleichSeite:
         tv.add_top_bar(Adw.HeaderBar())
         tv.add_bottom_bar(leiste)
         dlg = Adw.Dialog(title=titel, child=tv, content_width=breite, content_height=hoehe)
+        _beim_schliessen_freigeben(dlg)
         abbr.connect("clicked", lambda *_: dlg.close())
         return dlg
 
@@ -1689,9 +1764,8 @@ class AbgleichSeite:
 
     # ------------------------------------------------------------------ Aufräumen
     def _plan(self, q) -> aufraeumen.Plan:
-        ign = set(self.allgemein.ignoriert)
         return aufraeumen.planen(q.schluessel, self.ergebnis.funde if self.ergebnis else [], self.f.eintraege,
-                                 lambda f: self._ign(f) in ign, self.geblieben)
+                                 self._ignoriert, self.geblieben)
 
     def _aufraeumen_gruppe(self, seite):
         """Je Nebenspeicher die Schritte Fehlendes → Neueres → Doppeltes löschen.
@@ -2121,6 +2195,7 @@ class AbgleichSeite:
                 if not self._gueltig(gen):
                     if erg.bereinigt is not None:
                         erg.bereinigt.vergessen()
+                    self._ausfall_melden(gen, sum(1 for r in neu if r.neu_id))
                     return
                 uebernommene_merken()
                 self._aufgeloest_melden(q, erg)
@@ -2131,6 +2206,7 @@ class AbgleichSeite:
             def fehler(e):
                 ende()
                 if not self._gueltig(gen):
+                    self._ausfall_melden(gen, sum(1 for r in neu if r.neu_id))
                     return
                 m = uebernommene_merken()
                 if isinstance(e, fremdquellen.HauptpasswortNoetig):

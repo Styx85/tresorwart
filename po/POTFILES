@@ -1,6 +1,7 @@
 tresorwart/abgleich.py
 tresorwart/abgleich_seite.py
 tresorwart/app.py
+tresorwart/aufloesen.py
 tresorwart/aufraeumen.py
 tresorwart/autosperre.py
 tresorwart/bereinigen.py

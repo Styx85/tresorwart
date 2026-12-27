@@ -61,6 +61,10 @@ class Eintrag:
         return out
 
     @cached_property
+    def adressen(self) -> frozenset[str]:
+        return frozenset(a for a in map(domains.adresse, self.uris) if a)
+
+    @cached_property
     def domains(self) -> list[str]:
         out: list[str] = []
         for h in self.hosts:
@@ -100,7 +104,7 @@ def _merkmal(art: str, *werte) -> str:
     return f"{art}:{sha1_hex(chr(0).join(str(w or '') for w in werte))}"
 
 
-def _totp_werte(totp: str) -> tuple[str, ...]:
+def totp_werte(totp: str) -> tuple[str, ...]:
     """(Geheimnis, Stellen, Takt, Verfahren, Art), gleich geschrieben für nacktes Geheimnis und otpauth://"""
     roh = totp.strip()
     geheim, angaben, art = roh, {}, "totp"
@@ -131,7 +135,7 @@ def merkmale(notizen=None, totp=None, felder=(), passkeys=(), anhaenge=(), hosts
     if text := "\n".join((notizen or "").splitlines()).strip():
         out.add(_merkmal("notiz", text))
     if (totp or "").strip():
-        out.add(_merkmal("totp", *_totp_werte(totp)))
+        out.add(_merkmal("totp", *totp_werte(totp)))
     out |= {_merkmal("feld", n, w) for n, w in felder if w}
     out |= {_merkmal("passkey", p or os.urandom(16).hex()) for p in passkeys}
     out |= {_merkmal("anhang", n, k or os.urandom(16).hex()) for n, k in anhaenge}

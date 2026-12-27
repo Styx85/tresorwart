@@ -15,11 +15,11 @@ import os
 import threading
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, quote, urlencode
 
 from tresorwart.bwclient import BwFehler, FalschesPasswort
 from tresorwart.i18n import tr
-from tresorwart.modell import merkmale
+from tresorwart.modell import merkmale, totp_werte
 
 
 class KeePassFehlt(BwFehler):
@@ -77,40 +77,114 @@ def _pw_geaendert(e):
     return seit
 
 
-_OTP_SCHLUESSEL = ("TOTP Seed", "TimeOtp-Secret", "HmacOtp-Secret")
-
-
-def _hat_otp(e, eigene: dict) -> str | None:
-    if e.otp:
-        return e.otp
-    for k, v in eigene.items():
-        if v and k.startswith(_OTP_SCHLUESSEL):
-            return v
-    return None
-
-
+_ADRESS_FELDER = ("KP2A_URL", "URL_")
+# Einmalcode nach KeePass 2 (…-Secret in vier Schreibweisen) und älteren Plugins (TOTP Seed), dazu die Einstellungen
+_OTP_GEHEIM = ("TOTP Seed", "TimeOtp-Secret-Base32", "TimeOtp-Secret", "TimeOtp-Secret-Hex", "TimeOtp-Secret-Base64")
 _OTP_EINSTELLUNGEN = ("TOTP Settings", "TimeOtp-Length", "TimeOtp-Period", "TimeOtp-Algorithm")
 
 
-def _totp_ganz(eigene: dict, totp: str | None) -> str | None:
-    """Einmalcode samt seinen Einstellungen aus eigenen Feldern, als eine otpauth-Adresse."""
-    if not totp or "://" in totp or not any(eigene.get(k) for k in _OTP_EINSTELLUNGEN):
-        return totp
-    takt, _, stellen = (eigene.get("TOTP Settings") or "").partition(";")
-    if stellen.strip().upper() == "S":
-        return "steam://" + totp
+def _base32(feld: str, wert: str) -> str | None:
+    """Geheimnis aus dem Feld als Base32, None = nicht lesbar."""
+    try:
+        if feld == "TimeOtp-Secret-Hex":
+            roh = bytes.fromhex(wert)
+        elif feld == "TimeOtp-Secret-Base64":
+            roh = base64.b64decode(wert, validate=True)
+        elif feld == "TimeOtp-Secret":
+            roh = wert.encode("utf-8")
+        else:
+            return wert.strip() or None
+    except ValueError:
+        return None
+    return base64.b32encode(roh).decode().rstrip("=") or None
+
+
+def _otp_feld(wert: str) -> str:
+    """Feld „otp“: otpauth-Adresse, oder „key=…&step=…&size=…“ aus alten KeePassXC-Versionen."""
+    if "://" not in wert and "key=" in wert:
+        teile = {k.lower(): v[0] for k, v in parse_qs(wert).items()}
+        verfahren = teile.get("otphashmode") or teile.get("otphashalgorithm")
+        # Unbekanntes (z. B. Zähler) lieber unverändert lassen als einen falschen Code daraus machen
+        if teile.pop("type", "totp").lower() == "totp" and teile.get("key") and set(teile) <= {"key", "size", "step", "otphashmode", "otphashalgorithm"}:
+            return _otpauth(teile["key"], teile.get("size"), teile.get("step"), verfahren)
+    return wert
+
+
+def _otpauth(geheim: str, stellen=None, takt=None, verfahren=None) -> str:
     return "otpauth://totp/x?" + urlencode({
-        "secret": totp, "digits": eigene.get("TimeOtp-Length") or stellen.strip() or "6",
-        "period": eigene.get("TimeOtp-Period") or takt.strip() or "30",
-        "algorithm": (eigene.get("TimeOtp-Algorithm") or "SHA1").upper().replace("HMAC-", "")})
+        "secret": geheim, "digits": stellen or "6", "period": takt or "30",
+        "algorithm": (verfahren or "SHA1").upper().replace("HMAC-", "").replace("-", "")})
 
 
-def _felder(eigene: dict, totp: str | None) -> list[tuple[str, str]]:
+def einmalcode(otp: str | None, eigene: dict) -> tuple[str | None, frozenset[str]]:
+    """(Einmalcode samt Einstellungen, eigene Felder, in denen er steckt). Nur diese Felder sind mit ihm erledigt;
+    ein zweites, anderes Geheimnis oder ein Zähler-Code (HmacOtp) bleibt ein gewöhnliches Feld.
+    EN: (code with its settings, custom fields it came from); any other secret stays an ordinary field."""
+    gefunden = {k: g for k in _OTP_GEHEIM if eigene.get(k) and (g := _base32(k, eigene[k]))}
+    otp = otp or eigene.get("otp")
+    if otp:
+        code = _otp_feld(otp)
+        quelle = "otp"
+    elif gefunden:
+        quelle, geheim = next(iter(gefunden.items()))
+        code = geheim
+        # „Takt;Stellen“, bei TrayTotp noch mit einer Adresse dahinter
+        takt, stellen = [x.strip() for x in (eigene.get("TOTP Settings") or "").split(";")[:2] + ["", ""]][:2]
+        stellen, takt = eigene.get("TimeOtp-Length") or stellen, eigene.get("TimeOtp-Period") or takt
+        if stellen.upper() == "S":
+            code = "steam://" + geheim
+        elif any(x and not x.isdecimal() for x in (stellen, takt)):
+            return code, frozenset({quelle})              # Einstellungen unverständlich: als Felder behalten
+        elif any(eigene.get(k) for k in _OTP_EINSTELLUNGEN):
+            code = _otpauth(geheim, stellen, takt, eigene.get("TimeOtp-Algorithm"))
+    else:
+        return None, frozenset()
+    if (w := totp_werte(code))[-1] == "steam":
+        code = "steam://" + w[0]                          # so versteht ihn auch Bitwarden
+    # derselbe Code noch einmal in der anderen Schreibweise
+    gleich = {k for k, g in gefunden.items() if totp_werte(g)[0] == totp_werte(code)[0]}
+    felder = {quelle, *gleich}
+    if gleich and gleich == set(gefunden):
+        felder |= {k for k in _OTP_EINSTELLUNGEN if k in eigene}
+        # weichen dort Stellen oder Takt vom Feld „otp“ ab, bleibt beides erhalten
+        if quelle == "otp" and totp_werte(einmalcode(None, {k: v for k, v in eigene.items() if k != "otp"})[0]
+                                          ) != totp_werte(code):
+            felder = {"otp"}
+    return code, frozenset(felder & set(eigene))
+
+
+def otp_fuer_keepass(totp: str | None, name: str = "") -> str | None:
+    """KeePassXC liest im Feld „otp“ nur otpauth-Adressen; Bitwarden speichert oft nur das Geheimnis."""
+    totp = (totp or "").strip()
+    if not totp or totp.lower().startswith("otpauth://") or (
+            "://" not in totp and parse_qs(totp).get("key")):         # KeeOtp: key=…&step=…
+        return totp or None
+    titel = quote(name or "Tresorwart", safe="")
+    if totp.lower().startswith("steam://"):
+        return f"otpauth://totp/{titel}?" + urlencode({"secret": totp[8:], "encoder": "steam"})
+    return f"otpauth://totp/{titel}?" + urlencode({"secret": totp.replace(" ", "").replace("-", "").upper()})
+
+
+def hat_verweis(e) -> bool:
+    """Benutzer oder Passwort verweist auf einen anderen Eintrag ({REF:…}, z. B. „Klonen mit Verweisen“)."""
+    return any("{ref:" in (w or "").lower() for w in (e.username, e.password))
+
+
+def _aufgeloest(kp, wert: str | None) -> str | None:
+    """Feldverweise ersetzt; None = Verweis geht ins Leere."""
+    if not wert or "{ref:" not in wert.lower() or kp is None:
+        return wert or ""
+    try:
+        neu = kp.deref(wert)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if neu is None or "{ref:" in neu.lower() else neu      # nicht jede Verweisart wird unterstützt
+
+
+def _felder(eigene: dict, otp_felder: frozenset[str]) -> list[tuple[str, str]]:
     """Eigene Felder ohne Adressen, Passkey und den schon erfassten Einmalcode."""
-    ohne = _OTP_EINSTELLUNGEN if totp and "://" not in totp else ()      # stecken in _totp_ganz
     return [(k, v) for k, v in eigene.items()
-            if not k.startswith(("KP2A_URL", "URL_", "KPEX_PASSKEY")) and k not in ohne
-            and not (v == totp and (k == "otp" or k.startswith(_OTP_SCHLUESSEL)))]
+            if not k.startswith((*_ADRESS_FELDER, "KPEX_PASSKEY")) and k not in otp_felder]
 
 
 def _inhalt(anhang) -> str | None:
@@ -122,17 +196,17 @@ def _inhalt(anhang) -> str | None:
 
 def als_item(e, kp=None) -> dict:
     eigene = dict(e.custom_properties or {})
-    passwort = e.password or ""
-    if kp is not None and passwort.startswith("{REF:"):
-        try:
-            passwort = kp.deref(passwort) or ""     # Feldverweis auflösen
-        except Exception:  # noqa: BLE001
-            passwort = ""
-    urls = [_url(e.url)] if e.url else []
+    benutzer, passwort = _aufgeloest(kp, e.username), _aufgeloest(kp, e.password)
+    if benutzer is None or passwort is None:        # Verweis ins Leere: wie ohne Passwort, nie übernehmen/löschen
+        benutzer, passwort = benutzer or "", ""
+    notizen = _aufgeloest(kp, e.notes)
+    if notizen is None:
+        notizen = e.notes
+    urls = [_url(u)] if (u := _aufgeloest(kp, e.url)) else []
     for k, v in sorted(eigene.items()):
         if (k.startswith("KP2A_URL") or k.startswith("URL_")) and v:
             urls.append(_url(v))
-    totp = _hat_otp(e, eigene)
+    totp, otp_felder = einmalcode(e.otp, eigene)
     passkey = any(k.startswith("KPEX_PASSKEY") for k in eigene)
     return {
         "id": str(e.uuid),
@@ -143,16 +217,15 @@ def als_item(e, kp=None) -> dict:
         "creationDate": _iso(e.ctime),
         "revisionDate": _iso(e.mtime),
         # nur Merker, kein Inhalt (Dubletten-Prüfung) – EN: flags only, no content (duplicate review)
-        "_hat_notizen": bool(e.notes),
+        "_hat_notizen": bool(notizen),
         "_beiwerk": merkmale(
-            e.notes, _totp_ganz(eigene, totp), _felder(eigene, totp),
+            notizen, totp, _felder(eigene, otp_felder),
             [eigene.get("KPEX_PASSKEY_CREDENTIAL_ID") or eigene.get("KPEX_PASSKEY_GENERATED_USER_ID")] if passkey else [],
             [(a.filename, _inhalt(a)) for a in e.attachments or []]),
-        "_hat_felder": any(not k.startswith(("KP2A_URL", "URL_", "KPEX_PASSKEY", "otp", "TimeOtp", "HmacOtp"))
-                           for k in eigene),
+        "_hat_felder": bool(_felder(eigene, otp_felder)),
         "_hat_anhang": bool(e.attachments),
         "login": {
-            "username": e.username or "",
+            "username": benutzer,
             "password": passwort,
             "totp": totp or None,
             "passwordRevisionDate": _iso(_pw_geaendert(e)),

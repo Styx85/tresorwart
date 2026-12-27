@@ -188,6 +188,8 @@ def test_nach_zusammenfuehren_nicht_mehr_mehrdeutig():
 def test_alter_merkt_altes_und_neues_passwort_je_eintrag(tmp_path, monkeypatch):
     from tresorwart.einstellungen import Allgemein
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    # fester Schlüssel: bei einem zufälligen trifft „pw0“ in 1 von 1000 Läufen eine vorhandene 12-Bit-Marke
+    monkeypatch.setattr("tresorwart.einstellungen._installationsschluessel", lambda *_a: b"k" * 32)
     a = Allgemein.laden()
     for i in range(6):
         t = aus_bw_liste([_t("T", "anna", f"pw{i}", "https://a.example", 0)], lambda _p, _h: 3)[0]

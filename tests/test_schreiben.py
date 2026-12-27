@@ -250,6 +250,9 @@ class FakeBw:
             return {}
         i = pfad.rsplit("/", 1)[1]
         if m == "GET":
+            if i in self.papierkorb:
+                return {**_c.deepcopy(self.papierkorb[i]), "deletedDate": "2026-12-17T00:00:00.000Z",
+                        "revisionDate": "im Papierkorb"}
             return _c.deepcopy(self.items[i])
         if m == "PUT":
             if koerper.get("revisionDate") and koerper["revisionDate"] != self.items[i]["revisionDate"]:
@@ -307,7 +310,7 @@ def test_bitwarden_zusammenfuehren_teilweise_und_verlauf():
     with pytest.raises(BwFehler, match="Netz"):
         z.zusammenfuehren(a.neu_id, [b.neu_id, c.neu_id])
     m = z.letzte
-    assert m.art == "zusammengefuehrt" and m.geloescht == []         # PUT ist passiert → im Journal
+    assert m.art == "zusammengefuehrt" and m.geloescht == [b.neu_id]  # vorgemerkt, falls nur die Antwort fehlt
     felder = bw.items[a.neu_id]["fields"]
     assert [f["value"] for f in felder] == ["g-2"]                      # nicht „uralt“, nicht doppelt g-1
     assert bw.items[a.neu_id]["login"]["totp"] == "otpauth://x"

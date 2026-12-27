@@ -101,7 +101,9 @@ def lesen(profil: str, tmp: str, hauptpasswort: str, staerke_fn, nur: str | None
     if not os.path.isfile(os.path.join(tmp, "key4.db")):
         raise Fehler("key4.db fehlt (sehr altes Profil?)")
     with open(os.path.join(tmp, "logins.json"), encoding="utf-8") as f:
-        logins = json.load(f).get("logins", [])
+        # chrome://FirefoxAccounts ist die Sync-Anmeldung des Browsers selbst, kein Zugang des Nutzers
+        # EN: chrome://FirefoxAccounts is the browser's own sync login, not a user login
+        logins = [lg for lg in json.load(f).get("logins", []) if not (lg.get("hostname") or "").startswith("chrome://")]
     nss = _nss()
     if nss.NSS_Initialize(("sql:" + tmp).encode(), b"", b"", b"secmod.db", NSS_FLAGS) != 0:
         raise Fehler("NSS startet nicht")

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from tresorwart import bereinigen, modell, schreiben
 from tresorwart.bereinigen import Freigabe
 from tresorwart.einstellungen import UMGANG_LOESCHEN
-from tresorwart.fremdquellen import QuelleFehler
+from tresorwart.fremdquellen import QuelleFehler, Stapel
 from tresorwart.i18n import tr
 
 ARTEN = ("firefox", "chromium")       # nur Browser; andere Speicher enthalten mehr als Web-Zugänge
@@ -60,10 +60,11 @@ def aufloesen(q, reste: list[Rest], ziel, haupt_client, haupt, ordner: str, stae
                 if r.neu_id and pw.get(r.neu_id) != r.fund.pw_sha1:
                     r.neu_id = ""                 # inzwischen gelöscht oder geändert: neu übernehmen
         behalten = [r for r in reste if r.behalten]
-        for r in behalten:
-            abbruch.schritt()
-            if not r.neu_id:
-                r.neu_id = _uebernehmen(q, r, ziel, hauptpasswort, abbruch)
+        with Stapel() as stapel:
+            for r in behalten:
+                abbruch.schritt()
+                if not r.neu_id:
+                    r.neu_id = _uebernehmen(q, r, ziel, hauptpasswort, abbruch, stapel)
         if behalten:
             ziel.ordner_zuordnen({r.neu_id: ordner for r in behalten}, abbruch.pruefen)
         if not reste:
@@ -81,13 +82,13 @@ def aufloesen(q, reste: list[Rest], ziel, haupt_client, haupt, ordner: str, stae
         return Aufgeloest(b, None)
 
 
-def _uebernehmen(q, r: Rest, ziel, hauptpasswort, abbruch) -> str:
+def _uebernehmen(q, r: Rest, ziel, hauptpasswort, abbruch, stapel) -> str:
     """Alle Stellen des Zugangs zu einem Eintrag: Adressen und Notizen von allen, gelöscht werden ja auch alle."""
     f = r.fund
     alle = []
     try:
         for ref in r.refs:
-            alle.append(q.klartext(ref, hauptpasswort, abbruch, pw_sha1=f.pw_sha1))
+            alle.append(q.klartext(ref, hauptpasswort, abbruch, pw_sha1=f.pw_sha1, stapel=stapel))
         if any(k.notiz_unlesbar for k in alle):
             raise QuelleFehler(tr("{name}: die Notiz dazu ist nicht lesbar – nichts gelöscht. Bitte im Browser ansehen "
                                   "oder den Zugang auf „Löschen“ stellen.").format(name=f.name or f.anzeige))

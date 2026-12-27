@@ -24,7 +24,7 @@ class Quelle:
     def __init__(self):
         self.gelesen = []
 
-    def klartext(self, ref, _hp, _abbruch, pw_sha1=None):
+    def klartext(self, ref, _hp, _abbruch, pw_sha1=None, stapel=None):
         self.gelesen.append(ref)
         return SimpleNamespace(passwort=f"pw-{ref}", uris=[], leeren=lambda: None)
 
@@ -59,6 +59,7 @@ def seite(eintraege):
                           demo=False, _uebersprungen=0, _toast=lambda t: s.toasts.append(t))
     s.toasts, s.quellen, s.mit_hp, s.auswahl, s._sammel_knoepfe = [], [q], set(), {}, {}
     s.ergebnis = None
+    s._ign_werte = {}
     s.schreibt, s.allgemein = False, SimpleNamespace(ignoriert=[], ignorier_schluessel=lambda t: "ign:" + t,
                                                      pw_daten_merken=lambda d: s.gemerkt.extend(d))
     s.gemerkt, s._da = [], (None, set())
@@ -152,3 +153,31 @@ def test_blosses_importdatum_ersetzt_nie_gesammelt():
     assert z.ersetzt == [("e2", "pw-r2")]
     s.ersetzen_fragen(f)                                  # einzeln geht es, mit Hinweis
     assert "Tag eines Imports" in s.dialog[-1] and ("e1", "B", f.geaendert, False) in s.gemerkt
+
+
+def test_ignoriertes_geschwister_wird_nicht_mitgenommen():
+    from tresorwart.abgleich_seite import AbgleichSeite
+    s = AbgleichSeite.__new__(AbgleichSeite)
+    a, b = (abgleich.Fund(abgleich.FEHLT, "a.example", "https://a.example", "anna", x * 40, 3, None) for x in "AB")
+    s._ign_werte, s.ergebnis = {}, SimpleNamespace(funde=[a, b])
+    s.allgemein = SimpleNamespace(ignoriert=[], ignorier_schluessel=lambda t: "ign:" + t)
+    assert s._geschwister(a) == [b]
+    s.allgemein.ignoriert = ["ign:" + b.ignorier_text]
+    assert s._geschwister(a) == []
+
+
+def test_ignoriertes_wird_nach_der_uebernahme_eingeordnet():
+    """Sonst entstünde nach dem Wiedereinblenden ein zweiter Eintrag mit dem alten Passwort.
+    EN: otherwise showing it again would create a second entry with the old password."""
+    s, q, z = seite([])
+    angelegt = []
+    z.uebernehmen = lambda u: angelegt.append(u.passwort) or SimpleNamespace(neu_id="n1", text="ok")
+    q.klartext = lambda ref, *a, **k: SimpleNamespace(name="", benutzer="max", passwort=f"pw-{ref}", totp=None,
+                                                      uris=["https://example.com"], notizen=None, leeren=lambda: None)
+    alt, neu = fund("alt", abgleich.FEHLT, (), T1), fund("neu", abgleich.FEHLT, (), T2)
+    alt.pw_sha1 = "A"
+    s.ergebnis = SimpleNamespace(funde=[alt, neu])
+    s.allgemein.ignoriert = [s._ign(alt)]
+    s._sammeln(abgleich.FEHLT, [alt, neu])
+    assert angelegt == ["pw-neu"]
+    assert (alt.kategorie, alt.tresor_ids) == (abgleich.ABWEICHEND, ["n1"])

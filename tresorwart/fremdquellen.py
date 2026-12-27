@@ -231,13 +231,13 @@ class Quelle:
         raise QuelleFehler(tr("Unbekannte Quelle {art}").format(art=self.art))
 
     def klartext(self, ref: str, hauptpasswort: str | None = None, abbruch: Abbruch | None = None,
-                 pw_sha1: str | None = None) -> Klartext:
+                 pw_sha1: str | None = None, stapel: Stapel | None = None) -> Klartext:
         """Einen Zugang frisch im Klartext lesen (zum Übernehmen in den Haupttresor). Mit pw_sha1
-        wird geprüft, dass es noch dasselbe Passwort ist wie beim Abgleich."""
+        wird geprüft, dass es noch dasselbe Passwort ist wie beim Abgleich. stapel: siehe Stapel."""
         abbruch = abbruch or Abbruch()
         abbruch.pruefen()
         try:
-            k = self._klartext(ref, hauptpasswort, abbruch)
+            k = self._klartext(ref, hauptpasswort, abbruch, stapel)
         except HauptpasswortNoetig as e:
             e.quelle = self.schluessel
             raise
@@ -247,7 +247,7 @@ class Quelle:
                 quelle=self.name))
         return k
 
-    def _klartext(self, ref, hauptpasswort, abbruch) -> Klartext:
+    def _klartext(self, ref, hauptpasswort, abbruch, stapel=None) -> Klartext:
         if self.art == "firefox":
             k = firefox_klartext(self, ref, hauptpasswort, abbruch)
         elif self.art == "chromium":
@@ -255,7 +255,7 @@ class Quelle:
         elif self.art == "schluesselbund":
             k = schluesselbund_klartext(ref, abbruch)
         elif self.art in ("keepass", "bitwarden"):
-            k = konto_klartext(self, ref, hauptpasswort, abbruch)
+            k = konto_klartext(self, ref, hauptpasswort, abbruch, stapel)
         else:
             raise QuelleFehler(tr("Unbekannte Quelle {art}").format(art=self.art))
         return k
@@ -410,22 +410,57 @@ def bitwarden_lesen(quelle: Quelle, staerke_fn, hauptpasswort: str | None,
     return keepass_lesen(quelle, staerke_fn, hauptpasswort, abbruch)
 
 
-def konto_klartext(quelle: Quelle, ref: str, hauptpasswort: str | None,
-                   abbruch: Abbruch | None = None) -> Klartext:
-    c = _konto_oeffnen(quelle, hauptpasswort, abbruch)
-    try:
-        if abbruch is not None:
-            abbruch.pruefen()
-        item = next((i for i in c.eintraege() if i.get("id") == ref), None)
-        notizen = item.get("notes") if item else None
-        if item and quelle.art == "keepass":       # als_item nennt nur, ob es Notizen gibt
-            import uuid
-            e = c._kp.find_entries(uuid=uuid.UUID(ref), first=True)
-            notizen = e.notes if e is not None else None
-    finally:
-        c.beenden()
+class Stapel:
+    """Für mehrere Klartext-Zugriffe hintereinander: jedes Konto (KeePass-Datei, Bitwarden) nur einmal öffnen –
+    das Entsperren dauert je Mal Sekunden. Als Kontext benutzen; am Ende wird alles geschlossen und geleert.
+    EN: open each account only once for a batch of reads; use as a context manager."""
+
+    def __init__(self):
+        self._offen: dict[str, tuple] = {}
+
+    def __enter__(self) -> "Stapel":
+        return self
+
+    def konto(self, quelle: Quelle, hauptpasswort: str | None, abbruch: Abbruch | None) -> tuple:
+        """(Client, Einträge je ID)"""
+        if quelle.schluessel not in self._offen:
+            items: dict = {}
+            self._offen[quelle.schluessel] = (c := _konto_oeffnen(quelle, hauptpasswort, abbruch), items)
+            if abbruch is not None:
+                abbruch.pruefen()
+            items.update((i.get("id"), i) for i in c.eintraege())
+        return self._offen[quelle.schluessel]
+
+    def __exit__(self, *_):
+        for c, items in self._offen.values():
+            for i in items.values():
+                for k in ("password", "totp"):
+                    (i.get("login") or {}).pop(k, None)
+            items.clear()
+            try:
+                c.beenden()
+            except Exception:  # noqa: BLE001 – die übrigen trotzdem schließen
+                pass
+        self._offen.clear()
+
+
+def konto_klartext(quelle: Quelle, ref: str, hauptpasswort: str | None, abbruch: Abbruch | None = None,
+                   stapel: Stapel | None = None) -> Klartext:
+    if stapel is None:
+        with Stapel() as einzeln:
+            return konto_klartext(quelle, ref, hauptpasswort, abbruch, einzeln)
+    c, items = stapel.konto(quelle, hauptpasswort, abbruch)
+    if abbruch is not None:
+        abbruch.pruefen()
+    item = items.get(ref)
     if item is None:
         raise QuelleFehler(tr("{quelle}: Eintrag nicht mehr da – bitte neu einlesen").format(quelle=quelle.name))
+    notizen = item.get("notes")
+    if quelle.art == "keepass":       # als_item nennt nur, ob es Notizen gibt
+        import uuid
+        from tresorwart.keepass import _aufgeloest
+        e = c._kp.find_entries(uuid=uuid.UUID(ref), first=True)
+        notizen = (_aufgeloest(c._kp, e.notes) or e.notes) if e is not None else None
     login = item.get("login") or {}
     return Klartext(login.get("username") or "", login.get("password") or "",
                     [u["uri"] for u in login.get("uris") or [] if u.get("uri")], item.get("name") or "",
@@ -660,9 +695,9 @@ def _chromium_entschluesseln(wert: bytes, schluessel: dict[bytes, bytes]) -> str
     if k is None:
         return None
     entschl = Cipher(algorithms.AES(k), modes.CBC(b" " * 16)).decryptor()
-    roh = entschl.update(wert[3:]) + entschl.finalize()
     entp = padding.PKCS7(128).unpadder()
     try:
+        roh = entschl.update(wert[3:]) + entschl.finalize()
         roh = entp.update(roh) + entp.finalize()
         return roh.decode("utf-8")
     except (ValueError, UnicodeDecodeError):

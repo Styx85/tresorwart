@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -64,6 +65,22 @@ def punkt(stufe: str, groesse: int = 12) -> Gtk.Widget:
     return w
 
 
+ZEILEN_SOFORT = 60
+
+
+def felder_leeren(w: Gtk.Widget):
+    """Alle Texteingaben unterhalb von w leeren (Passwörter, Notizen)."""
+    if isinstance(w, Gtk.TextView):
+        w.get_buffer().set_text("")
+    elif isinstance(w, Gtk.Editable) and w.get_editable():
+        w.set_text("")
+        return
+    kind = w.get_first_child()
+    while kind is not None:
+        felder_leeren(kind)
+        kind = kind.get_next_sibling()
+
+
 def _einmal(fn, wert):
     fn(wert)
     return GLib.SOURCE_REMOVE
@@ -112,6 +129,8 @@ class Fenster(Adw.ApplicationWindow):
         self.leck_status = ""
         self._zeilen: dict[str, Adw.ActionRow] = {}
         self._rang: dict[str, int] = {}
+        self._offen: list[Eintrag] = []           # Einträge, deren Zeile noch fehlt (siehe _nachbauen)
+        self._nachbau = 0                         # GLib-Quelle dazu, 0 = keine
         self._bw_reihe = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bw")
         self.abgleich = AbgleichSeite(self)
         self.stick = StickAnbindung(self)
@@ -300,7 +319,7 @@ class Fenster(Adw.ApplicationWindow):
         such = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12,
                        margin_bottom=6)
         self.suche = Gtk.SearchEntry(placeholder_text=tr("Suchen"))
-        self.suche.connect("search-changed", lambda *_: self.liste.invalidate_filter())
+        self.suche.connect("search-changed", lambda *_: self._suche_geaendert())
         self.filter = Gtk.DropDown.new_from_strings([t for _, t in FILTER])
         self.filter.connect("notify::selected", lambda *_: self._filter_geaendert())
         such.append(self.suche)
@@ -375,12 +394,25 @@ class Fenster(Adw.ApplicationWindow):
             except Exception as exc:  # noqa: BLE001 – wird angezeigt, nicht protokolliert
                 if not isinstance(exc, BwFehler):
                     print("Tresorwart:", modell.fehlerort(exc), file=sys.stderr)   # nur Art + Codestelle
-                if fehler:
-                    GLib.idle_add(_einmal, fehler, exc)
+                GLib.idle_add(_einmal, danach, (fehler, exc))
                 return
-            if fertig:
-                GLib.idle_add(_einmal, fertig, erg)
+            GLib.idle_add(_einmal, danach, (fertig, erg))
+
+        def danach(x):
+            rueckruf, wert = x
+            if rueckruf:
+                rueckruf(wert)
+            self.ausfall_pruefen()
         self._bw_reihe.submit(lauf)
+
+    def ausfall_pruefen(self, zusatz: str = "") -> bool:
+        """Der Tresor-Client hat sich selbst beendet (z. B. keine Antwort von bw), das Fenster zeigt aber noch
+        Einträge: sperren und es sagen, statt mit altem Stand offen zu bleiben.
+        EN: the vault client died while entries are still shown: lock and say so."""
+        if self.bw.entsperrt or not self.eintraege or self.demo:
+            return False
+        self.sperren(" ".join(t for t in (tr("Verbindung zum Tresor verloren – zur Sicherheit gesperrt."), zusatz) if t))
+        return True
 
     def _bw_vorbereiten(self):
         """bw serve schon beim Start hochfahren – dann ist es bereit, wenn das Passwort getippt ist."""
@@ -1102,10 +1134,11 @@ class Fenster(Adw.ApplicationWindow):
 
         def lecks_pruefen():
             hashes = [e.pw_sha1 for e in self.eintraege if e.pw_sha1]
-            im_hintergrund(lambda: self.hibp.pruefe(hashes), lecks_da, lambda e: None)
+            halt = self.hibp.halt
+            im_hintergrund(lambda: self.hibp.pruefe(hashes, halt), lecks_da, lambda e: None)
 
         def lecks_da(lecks):
-            if lauf != self.lauf:
+            if lauf != self.lauf or lecks is None:
                 return
             self.lecks = lecks
             fehl = sum(1 for v in lecks.values() if v is None)
@@ -1121,6 +1154,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def _neu_pruefen(self):
         if not self.bw.entsperrt:
+            self.ausfall_pruefen()
             return
         self.hibp.leeren()
         self.lecks = None
@@ -1134,15 +1168,20 @@ class Fenster(Adw.ApplicationWindow):
         self.bw.sperren()
         self.autosperre.anhalten()
         self.ablage.leeren()
+        self._dialoge_schliessen()
+        if hasattr(self.toasts, "dismiss_all"):     # ab libadwaita 1.7; Hinweise nennen Einträge beim Namen
+            self.toasts.dismiss_all()
         self.eintraege = []
+        self.suche.set_text("")
         self.abgleich._ordner_cache = None          # keine Einträge nach dem Sperren im Speicher halten
         self._dubl_gruppen, self._gruppe_von, self._rang, self._seiten = [], {}, {}, {}
         self.lecks = None
-        self._staerke_cache.clear()
-        self.hibp.leeren()
+        self._staerke_cache = {}         # neues Objekt: ein noch laufender Lesevorgang füllt nur das alte
+        self.hibp.abbrechen()
         self.ausgewaehlt = None
         self.abgleich.verwerfen()
         self.fortschritt.beenden()
+        self._nachbau_anhalten()
         self._zeilen.clear()
         self.liste.remove_all()
         self.inhalt_scroll.set_child(None)
@@ -1154,6 +1193,13 @@ class Fenster(Adw.ApplicationWindow):
         self._sperr_seite_zeigen(grund=grund)
         if not self._anmeldung_noetig():
             self._bw(self.bw.starten)   # frisches bw vorwärmen, damit das nächste Entsperren schnell ist
+
+    def _dialoge_schliessen(self):
+        """Beim Sperren: offene Dialoge zeigen sonst weiter Zugänge und Notizen. Eingaben vorher leeren.
+        EN: open dialogs would keep showing logins and notes after locking; clear inputs first."""
+        for d in list(self.get_dialogs()):
+            felder_leeren(d)
+            d.force_close()
 
     def _auto_gesperrt(self, grund: str):
         if self.bw.entsperrt or self.eintraege:
@@ -1173,6 +1219,9 @@ class Fenster(Adw.ApplicationWindow):
         self.stick.anhalten()
         self.fortschritt.beenden()
         self.bw.beenden()
+        self.hibp.abbrechen()
+        self.abgleich.verwerfen()
+        self._nachbau_anhalten()
         self.autosperre.anhalten()
         self.ablage.leeren()
         self.eintraege = []
@@ -1233,15 +1282,19 @@ class Fenster(Adw.ApplicationWindow):
         else:                                  # nur Einzelne weg (z. B. nach dem Zusammenführen)
             for i in weg:
                 self.liste.remove(self._zeilen.pop(i))
+        self._nachbau_anhalten()
         for e in self.eintraege:
-            if e.id not in self._zeilen:
-                z = self._zeile_bauen(e)
-                self._zeilen[e.id] = z
-                self.liste.append(z)
-        for e in self.eintraege:
-            self._zeile_setzen(self._zeilen[e.id], e)
+            if e.id in self._zeilen:
+                self._zeile_setzen(self._zeilen[e.id], e)
+        # große Tresore: die obersten Zeilen sofort, den Rest in Häppchen, damit das Fenster bedienbar bleibt
+        # EN: large vaults: top rows at once, the rest in small batches so the window stays responsive
+        self._offen = sorted({e.id: e for e in self.eintraege if e.id not in self._zeilen}.values(),
+                             key=lambda e: (self._passt(e), -self._rang.get(e.id, 0)))
+        self._zeilen_anlegen(ZEILEN_SOFORT)
+        if self._offen:
+            self._nachbau = GLib.idle_add(self._nachbauen)
         self._liste_ordnen()
-        gewaehlt = self._zeilen.get(self.ausgewaehlt) if self.ausgewaehlt else None
+        gewaehlt = self._zeile_von(self.ausgewaehlt) if self.ausgewaehlt else None
         if gewaehlt is not None:
             if self.liste.get_selected_row() is not gewaehlt:
                 self.liste.select_row(gewaehlt)
@@ -1253,6 +1306,39 @@ class Fenster(Adw.ApplicationWindow):
             else:
                 self._uebersicht_zeigen()
         self._fuss_aktualisieren()
+
+    def _zeilen_anlegen(self, n: int):
+        for _ in range(min(n, len(self._offen))):
+            self._zeile_anlegen(self._offen.pop())
+
+    def _zeile_anlegen(self, e: Eintrag) -> Adw.ActionRow:
+        z = self._zeilen[e.id] = self._zeile_bauen(e)
+        self._zeile_setzen(z, e)
+        self.liste.append(z)                 # die Liste sortiert selbst ein
+        return z
+
+    def _nachbauen(self) -> bool:
+        ende = time.monotonic() + 0.012
+        while self._offen and time.monotonic() < ende:
+            self._zeilen_anlegen(5)
+        if self._offen:
+            return GLib.SOURCE_CONTINUE
+        self._nachbau = 0
+        return GLib.SOURCE_REMOVE
+
+    def _nachbau_anhalten(self):
+        if self._nachbau:
+            GLib.source_remove(self._nachbau)
+            self._nachbau = 0
+        self._offen = []
+
+    def _zeile_von(self, eintrag_id: str) -> Adw.ActionRow | None:
+        """Zeile zum Eintrag, notfalls sofort gebaut."""
+        z = self._zeilen.get(eintrag_id)
+        if z is None and (e := next((x for x in self._offen if x.id == eintrag_id), None)) is not None:
+            self._offen.remove(e)
+            z = self._zeile_anlegen(e)
+        return z
 
     def _liste_ordnen(self):
         """Neu sortieren und filtern. GTK baut dabei jedes Mal alle Zwischenüberschriften neu – hier nur
@@ -1280,8 +1366,20 @@ class Fenster(Adw.ApplicationWindow):
             reihe = pruefung.sortiert(self.eintraege, self._sortier_art())
         self._rang = {e.id: i for i, e in enumerate(reihe)}
 
+    def _suche_geaendert(self):
+        self._treffer_zuerst()
+        self.liste.invalidate_filter()
+
+    def _treffer_zuerst(self):
+        """Liste noch im Aufbau: passende Einträge vorziehen, sonst stünde dort kurz „Nichts gefunden“.
+        EN: list still being built: create matching rows first."""
+        if self._offen:
+            self._offen.sort(key=self._passt)       # gebaut wird von hinten
+            self._zeilen_anlegen(ZEILEN_SOFORT)
+
     def _filter_geaendert(self):
         self._rang_berechnen()
+        self._treffer_zuerst()
         self._liste_ordnen()
 
     def _sortieren(self, a, b) -> int:
@@ -1360,7 +1458,9 @@ class Fenster(Adw.ApplicationWindow):
         self.fuss.set_label(text)
 
     def _filtern(self, zeile) -> bool:
-        e: Eintrag = zeile.eintrag
+        return self._passt(zeile.eintrag)
+
+    def _passt(self, e: Eintrag) -> bool:
         f = FILTER[self.filter.get_selected()][0] if self.filter.get_selected() < len(FILTER) else "alle"
         if f in (ROT, GELB, GRUEN) and e.ampel != f:
             return False
@@ -1382,7 +1482,7 @@ class Fenster(Adw.ApplicationWindow):
 
     def eintrag_zeigen(self, eintrag_id: str):
         """Springt zu einem Tresor-Eintrag (z. B. aus dem Abgleich); Suche/Filter zurücksetzen."""
-        zeile = self._zeilen.get(eintrag_id)
+        zeile = self._zeile_von(eintrag_id)
         if zeile is None:
             return
         self.suche.set_text("")

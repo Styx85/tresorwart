@@ -257,15 +257,14 @@ def _erlaubte_refs(q, fremd, tresor, refs, mit_veralteten: bool | set[str],
                 continue
             if f.kategorie == abgleich.GLEICH:
                 fe = nach_ref.get(ref)
-                # ohne Benutzer: nur, wenn ein Tresor-Eintrag genau diese Adresse hat
                 if fe is not None and not aufraeumen.gleich_darf_weg(
-                        fe.host, fe.benutzer, [e for e in tresor if e.id in f.tresor_ids]):
+                        fe.uri, [e for e in tresor if e.id in f.tresor_ids]):
                     continue
                 ok.add(ref)
             elif f.kategorie == abgleich.ABWEICHEND and (mit_veralteten is True or (mit_veralteten and ref in mit_veralteten)):
                 fe = nach_ref.get(ref)
                 if fe is not None and aufraeumen.veraltet_darf_weg(
-                        fe.host, fe.benutzer, fe.geaendert, [e for e in tresor if e.id in f.tresor_ids]):
+                        fe.uri, fe.benutzer, fe.geaendert, [e for e in tresor if e.id in f.tresor_ids]):
                     ok.add(ref)
     return ok
 

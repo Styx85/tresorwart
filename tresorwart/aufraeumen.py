@@ -26,17 +26,20 @@ def beiwerk_gesichert(beiwerk: frozenset[str], tresor: list) -> bool:
     return not beiwerk or any(beiwerk <= e.beiwerk for e in tresor)
 
 
-def gleich_darf_weg(host: str | None, benutzer: str, tresor: list) -> bool:
-    """Gleiches Passwort. Ohne Benutzer nur, wenn ein Tresor-Eintrag genau diese Adresse hat."""
-    return bool(benutzer.strip()) or not host or any(host in e.hosts for e in tresor)
+def gleich_darf_weg(uri: str, tresor: list) -> bool:
+    """Gleiches Passwort: nur, wenn ein Tresor-Eintrag genau diese Adresse hat (nicht nur die Domain) – sonst
+    ginge der Zugang für ein anderes Gerät oder eine andere Seite verloren."""
+    a = domains.adresse(uri)
+    return not a or any(a in e.adressen for e in tresor)
 
 
-def veraltet_darf_weg(host: str | None, benutzer: str, geaendert, tresor: list) -> bool:
+def veraltet_darf_weg(uri: str, benutzer: str, geaendert, tresor: list) -> bool:
     """Anderes Passwort: gleicher Benutzer, gleiche Adresse (nicht nur Domain), Tresor eindeutig jünger
     (ein bloßes Anlagedatum zählt nicht: nach einem Import ist das nur der Importtag)."""
     wer = benutzer.strip().casefold()
-    return bool(wer and host and geaendert) and any(
-        e.benutzer.strip().casefold() == wer and host in e.hosts and e.pw_datum_belegt and e.pw_geaendert
+    a = domains.adresse(uri)
+    return bool(wer and a and geaendert) and any(
+        e.benutzer.strip().casefold() == wer and a in e.adressen and e.pw_datum_belegt and e.pw_geaendert
         and e.pw_geaendert > geaendert
         for e in tresor)
 
@@ -91,18 +94,19 @@ def planen(schluessel: str, funde: list, eintraege: list, ignoriert, geblieben=f
                 bleibt(MEHRDEUTIG, f, refs)
             elif abgleich.juengere(f, neuer, ignoriert):
                 bleibt(UEBERHOLT, f, refs)      # sonst käme ein älteres Passwort über das aktuelle
+            elif f.nur_einzeln:
+                bleibt(UNKLAR, f, refs)
             elif not f.datum_belegt:
                 bleibt(NUR_IMPORT, f, refs)     # womöglich alt und nur kürzlich importiert: einzeln entscheiden
             else:
                 p.neuer.append(f)
         else:
             tresor = [nach_id[i] for i in f.tresor_ids if i in nach_id]
-            host = domains.host_aus_uri(f.uri)
             # gerade erst übernommen und noch nicht neu eingelesen: die strenge Prüfung kommt beim Löschen
             if f.kategorie == abgleich.GLEICH:
-                ziel, ok = p.doppelt, not tresor or gleich_darf_weg(host, f.benutzer, tresor)
+                ziel, ok = p.doppelt, not tresor or gleich_darf_weg(f.uri, tresor)
             else:
-                ziel, ok = p.veraltet, veraltet_darf_weg(host, f.benutzer, f.geaendert, tresor)
+                ziel, ok = p.veraltet, veraltet_darf_weg(f.uri, f.benutzer, f.geaendert, tresor)
             for r in refs:
                 if (schluessel, r) in f.geschuetzt:
                     bleibt(GESCHUETZT, f, [r])

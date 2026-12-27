@@ -8,10 +8,11 @@ Gesendet werden nur die ersten 5 Zeichen des SHA-1-Hashes; mit
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Callable, Iterable
 
 API = "https://api.pwnedpasswords.com/range/"
+FEHLER_GRENZE = 12        # so viele Fehlschläge hintereinander: Rest nicht mehr versuchen
 KOPF = {"Add-Padding": "true", "User-Agent": "Tresorwart"}
 
 
@@ -32,7 +33,7 @@ def _abrufen_requests(praefix: str) -> str:
             s.mount("https://", HTTPAdapter(pool_connections=1, pool_maxsize=8))
             s.headers.update(KOPF)
             _sitzung = s
-    antwort = _sitzung.get(API + praefix, timeout=15, allow_redirects=False)
+    antwort = _sitzung.get(API + praefix, timeout=(5, 8), allow_redirects=False)
     antwort.raise_for_status()
     if antwort.status_code != 200:
         raise OSError(f"HTTP {antwort.status_code}")
@@ -57,26 +58,49 @@ class HibpPruefer:
         self._abrufen = abrufen or _abrufen_requests
         self._parallel = parallel
         self._cache: dict[str, str] = {}   # Präfix -> Antwort (nur im Speicher)
+        self.halt = threading.Event()
 
     def leeren(self) -> None:
-        self._cache.clear()
+        self._cache = {}                   # neues Objekt: ein laufender Durchgang füllt nur noch das alte
 
-    def _antwort(self, praefix: str) -> str | None:
-        if praefix in self._cache:
-            return self._cache[praefix]
-        try:
-            text = self._abrufen(praefix)
-        except Exception:
-            return None
-        self._cache[praefix] = text
-        return text
+    def abbrechen(self) -> None:
+        """Beim Sperren/Schließen: laufende Durchgänge beenden, nichts weiter abfragen.
+        EN: on lock/close: stop running checks, send no further requests."""
+        self.halt.set()
+        self.halt = threading.Event()
+        self.leeren()
 
-    def pruefe(self, hashes: Iterable[str]) -> dict[str, int | None]:
-        """SHA-1-Hex -> Anzahl Lecks (None = Abfrage fehlgeschlagen)."""
+    def pruefe(self, hashes: Iterable[str], halt: threading.Event | None = None) -> dict[str, int | None] | None:
+        """SHA-1-Hex -> Anzahl Lecks (None = Abfrage fehlgeschlagen). Ganz None = abgebrochen.
+        halt: self.halt vom Auftraggeber geholt, sonst entginge ein Sperren vor dem Anlaufen des Fadens."""
+        halt, cache = halt or self.halt, self._cache
+        fehler_folge = [0]                 # hintereinander; ohne Netz nicht hunderte Abfragen lang warten
+
+        def antwort(praefix: str) -> str | None:
+            if praefix in cache:
+                return cache[praefix]
+            if halt.is_set() or fehler_folge[0] >= FEHLER_GRENZE:
+                return None
+            try:
+                text = self._abrufen(praefix)
+            except Exception:  # noqa: BLE001
+                fehler_folge[0] += 1
+                return None
+            fehler_folge[0] = 0
+            cache[praefix] = text
+            return text
         hashes = {h.upper() for h in hashes if h and len(h) == 40}
         praefixe = sorted({h[:5] for h in hashes})
-        with ThreadPoolExecutor(max_workers=self._parallel) as pool:
-            antworten = dict(zip(praefixe, pool.map(self._antwort, praefixe)))
+        pool = ThreadPoolExecutor(max_workers=self._parallel)
+        try:
+            laufend = [pool.submit(antwort, p) for p in praefixe]
+            while not halt.is_set() and wait(laufend, timeout=0.2).not_done:
+                pass
+            if halt.is_set():
+                return None
+            antworten = {p: f.result() for p, f in zip(praefixe, laufend)}
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         ergebnis: dict[str, int | None] = {}
         for h in hashes:
             text = antworten.get(h[:5])

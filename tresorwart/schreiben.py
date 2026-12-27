@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from tresorwart.bwclient import BwFehler, SchonVorhanden, VonHandNoetig  # noqa: F401 (für Aufrufer)
 from tresorwart.i18n import ntr, tr
+from tresorwart.modell import totp_werte
 
 FELD_DUBLETTE = "Altes Passwort (Dublette)"
 
@@ -781,8 +782,8 @@ class Schreiber(Ziel):
         a = self._merken(Aktion("zusammengefuehrt", text, vorher=vorher, revision={behalten_id: rev},
                                 neue_ordner=neue_ordner))
         for i in weg_ids:
+            a.geloescht.append(i)        # vorher: geht nur die Antwort verloren, holt Rückgängig ihn trotzdem zurück
             self._schreiben("DELETE", f"/object/item/{i}")
-            a.geloescht.append(i)
         return a
 
     def _ordner_finden(self, pfad: str, ids: dict[str, str], echt: dict[str, str], neue: list[str],
@@ -1024,17 +1025,28 @@ class Schreiber(Ziel):
             self.bw._anfrage("POST", "/sync", zeit=60)
         except BwFehler as e:
             raise BwFehler(tr("Abgleich mit dem Server fehlgeschlagen – Rückgängig nicht möglich")) from e
-        for i, rev in a.revision.items():
+        for i, rev in list(a.revision.items()):
             jetzt = self._hole(i)
-            geaendert = jetzt.get("revisionDate") != rev
+            neu_rev = jetzt.get("revisionDate")
+            # Antwort eines früheren Versuchs verloren gegangen: der Server ist dann schon weiter
+            # EN: reply of an earlier attempt got lost: the server already has the restored state
+            schon = neu_rev != rev and self._schon_zurueck(a, i, jetzt)
             _vergessen(jetzt)
-            if geaendert:
+            if schon:
+                self._revision_weitergeben(a, i, neu_rev)
+                a.revision.pop(i)
+                a.ordner_vorher.pop(i, None)
+                if a.art == "neu":
+                    return
+            elif neu_rev != rev:
                 raise BwFehler(tr("Eintrag wurde inzwischen anderswo geändert – Rückgängig nicht möglich"))
         if a.art == "ordner_leer":
             self._ordner_wiederherstellen(a)
             return
         if a.art == "ordner":
-            for i, alt in a.ordner_vorher.items():
+            # Erledigtes gleich streichen: nach einem Fehler macht ein zweiter Versuch beim Rest weiter
+            # EN: drop finished steps at once, so a second attempt resumes with the rest
+            for i, alt in list(a.ordner_vorher.items()):
                 d = self._hole(i)
                 try:
                     d["folderId"] = alt
@@ -1042,6 +1054,8 @@ class Schreiber(Ziel):
                 finally:
                     _vergessen(d)
                 self._revision_weitergeben(a, i, r.get("revisionDate"))
+                a.ordner_vorher.pop(i, None)
+                a.revision.pop(i, None)
                 _vergessen(r)
             self._neue_ordner_loeschen(a.neue_ordner)
             try:
@@ -1053,22 +1067,50 @@ class Schreiber(Ziel):
         if a.art == "neu" and a.neu_id:
             self._schreiben("DELETE", f"/object/item/{a.neu_id}")
             return
-        for alt in a.vorher:
-            i = alt.get("id")
-            if i in a.revision:
-                # mit dem Stand nach unserem Schreiben – hat jemand anderes geändert, lehnt der Server ab
-                r = self._schreiben("PUT", f"/object/item/{i}", {**alt, "revisionDate": a.revision[i]})
-                self._revision_weitergeben(a, i, r.get("revisionDate"))
-                _vergessen(r)
-        for i in a.geloescht:
-            self._schreiben("POST", f"/restore/item/{i}")
+        # zuerst alles aus dem Papierkorb, erst dann den zusammengeführten Eintrag zurücksetzen: bricht es
+        # dazwischen ab, ist nichts nur noch im Papierkorb – EN: restore from trash first, then revert
+        for i in list(a.geloescht):
+            try:
+                da = self._hole(i)
+                im_papierkorb = bool(da.get("deletedDate"))
+                _vergessen(da)
+            except BwFehler:
+                im_papierkorb = True
+            if im_papierkorb:
+                self._schreiben("POST", f"/restore/item/{i}")
+            a.geloescht.remove(i)
             try:
                 jetzt = self._hole(i)
             except BwFehler:          # nur für die Buchführung älterer Aktionen
                 continue
             self._revision_weitergeben(a, i, jetzt.get("revisionDate"))
             _vergessen(jetzt)
+        for alt in a.vorher:
+            i = alt.get("id")
+            if i in a.revision:
+                # mit dem Stand nach unserem Schreiben – hat jemand anderes geändert, lehnt der Server ab
+                r = self._schreiben("PUT", f"/object/item/{i}", {**alt, "revisionDate": a.revision[i]})
+                self._revision_weitergeben(a, i, r.get("revisionDate"))
+                a.revision.pop(i, None)
+                _vergessen(r)
         self._neue_ordner_loeschen(a.neue_ordner)
+
+    @staticmethod
+    def _schon_zurueck(a: Aktion, i: str, jetzt: dict) -> bool:
+        if a.art == "neu":
+            return bool(jetzt.get("deletedDate"))
+        if jetzt.get("deletedDate"):
+            return False
+        if a.art == "ordner":
+            return i in a.ordner_vorher and (jetzt.get("folderId") or None) == (a.ordner_vorher[i] or None)
+
+        def norm(x):                       # der Server macht aus [] und "" gern null
+            if isinstance(x, dict):
+                return {k: n for k, v in x.items() if (n := norm(v)) and k not in ("passwordRevisionDate",)}
+            return [norm(v) for v in x] if isinstance(x, list) else x or None
+        alt = next((v for v in a.vorher if v.get("id") == i), None)
+        return alt is not None and all(norm(jetzt.get(k)) == norm(alt.get(k)) for k in (
+            "name", "notes", "folderId", "favorite", "reprompt", "fields", "login"))
 
     def _revision_weitergeben(self, a: Aktion, item_id: str, rev: str | None) -> None:
         """Rückgängig hat den Eintrag neu geschrieben: ältere Aktionen auf denselben Eintrag
@@ -1212,24 +1254,28 @@ class KeePassZiel(Ziel):
     def _url_setzen(e, uris: list[str]):
         vorhanden = [e.url] if e.url else []
         vorhanden += [v for k, v in (e.custom_properties or {}).items() if k.startswith("KP2A_URL")]
-        n = sum(1 for k in (e.custom_properties or {}) if k.startswith("KP2A_URL"))
         for u in uris:
             if not u or u in vorhanden:
                 continue
             if not e.url:
                 e.url = u
             else:
-                n += 1
-                e.set_custom_property("KP2A_URL" if n == 1 else f"KP2A_URL_{n - 1}", u)
+                belegt = e.custom_properties or {}
+                name, n = "KP2A_URL", 0
+                while name in belegt:            # erster freier Name, nie einen belegten überschreiben
+                    n += 1
+                    name = f"KP2A_URL_{n}"
+                e.set_custom_property(name, u)
             vorhanden.append(u)
 
     # --------------------------------------------------------------- Aktionen
     def uebernehmen(self, u: Uebernahme) -> Aktion:
         def arbeit(kp):
+            from tresorwart.keepass import otp_fuer_keepass
             # Übersetzer: Name eines neuen Tresor-Eintrags ohne Namen, Adresse und Benutzer
             name = u.name or (u.uris[0] if u.uris else u.benutzer) or tr("Übernommen")
             e = kp.add_entry(kp.root_group, name, u.benutzer or "", u.passwort or "",
-                             notes=u.notizen or None, otp=u.totp or None, force_creation=True)
+                             notes=u.notizen or None, otp=otp_fuer_keepass(u.totp, name), force_creation=True)
             self._url_setzen(e, u.uris)
             return Aktion("neu", tr("„{name}“ angelegt").format(name=name), neu_id=str(e.uuid))
         try:
@@ -1241,6 +1287,10 @@ class KeePassZiel(Ziel):
                           erwartet_sha1: str | None = None) -> Aktion:
         def arbeit(kp):
             e = self._eintrag(kp, item_id)
+            from tresorwart.keepass import hat_verweis
+            if hat_verweis(e):
+                raise VonHandNoetig(tr("„{name}“ verweist auf einen anderen Eintrag – bitte das Passwort dort "
+                                       "ändern").format(name=e.title))
             _erwartet_pruefen(e.password, erwartet_sha1)
             if e.password == neues_pw:
                 raise BwFehler(tr("Passwort ist schon gleich"))
@@ -1251,16 +1301,27 @@ class KeePassZiel(Ziel):
             return Aktion("ersetzt", tr("Passwort von „{name}“ ersetzt").format(name=e.title))
         return self._ausfuehren(arbeit)
 
-    _SONDER = ("KP2A_URL", "URL_", "KPEX_PASSKEY", "otp", "TimeOtp", "HmacOtp", FELD_DUBLETTE, FELD_TOTP_DUBLETTE)
+    _SONDER = ("KP2A_URL", "URL_", "KPEX_PASSKEY", FELD_DUBLETTE, FELD_TOTP_DUBLETTE)
+
+    @staticmethod
+    def _otp(e) -> tuple[str, frozenset[str]]:
+        """(Einmalcode, eigene Felder, in denen er steckt)"""
+        from tresorwart.keepass import einmalcode
+        code, felder = einmalcode(e.otp, e.custom_properties or {})
+        return code or "", felder
 
     def _kp_dubletten(self, kp, behalten_id: str, weg_ids: list[str]) -> list:
         if not weg_ids or behalten_id in weg_ids:
             raise BwFehler(tr("Nichts zusammenzuführen"))
         alle = [self._eintrag(kp, i) for i in [behalten_id, *weg_ids]]
-        papierkorb = getattr(kp, "recyclebin_group", None)
+        from tresorwart.keepass import _gruppe_oder_none, _im_papierkorb, hat_verweis
+        papierkorb = _gruppe_oder_none(kp, "recyclebin_group")
         for e in alle:
-            if papierkorb is not None and e.group == papierkorb:
+            if _im_papierkorb(e, papierkorb):          # auch in einer gelöschten Gruppe
                 raise VonHandNoetig(tr("„{name}“ liegt schon im Papierkorb – bitte neu einlesen").format(name=e.title))
+            if hat_verweis(e):
+                raise VonHandNoetig(tr("„{name}“ verweist auf einen anderen Eintrag – bitte von Hand "
+                                       "zusammenführen").format(name=e.title))
         for e in alle[1:]:
             if e.attachments or any(k.startswith("KPEX_PASSKEY") for k in e.custom_properties or {}):
                 raise VonHandNoetig(tr("„{name}“ hat einen Passkey oder Anhang – bitte von Hand zusammenführen").format(
@@ -1271,9 +1332,11 @@ class KeePassZiel(Ziel):
         eigene = e.custom_properties or {}
         pfad = "/".join(x for x in (e.group.path if e.group is not None else []) if x)
         d = e.mtime
-        return Merkmale(str(e.uuid), (e.title or "").strip(), e.password or "", e.otp or "", e.notes or "",
+        code, otp_felder = self._otp(e)
+        return Merkmale(str(e.uuid), (e.title or "").strip(), e.password or "",
+                        "|".join(totp_werte(code)) if code else "", e.notes or "",
                         [(k, v or "", 1 if e.is_custom_property_protected(k) else 0) for k, v in eigene.items()
-                         if not k.startswith(self._SONDER)],
+                         if not k.startswith(self._SONDER) and k not in otp_felder],
                         pfad, pfad, d.strftime("%d.%m.%Y") if d else "", e.username or "",
                         ([e.url] if e.url else []) + [v for k, v in eigene.items()
                                                       if k.startswith(("KP2A_URL", "URL_")) and v])
@@ -1290,6 +1353,7 @@ class KeePassZiel(Ziel):
 
         def arbeit(kp):
             from pykeepass.exceptions import UnableToSendToRecycleBin
+            from tresorwart.keepass import _OTP_EINSTELLUNGEN, otp_fuer_keepass
             alle = self._kp_dubletten(kp, behalten_id, weg_ids)
             haupt, andere = alle[0], alle[1:]
             nach_id = {str(e.uuid): e for e in alle}
@@ -1307,15 +1371,21 @@ class KeePassZiel(Ziel):
                 haupt.username = q.username
             elif not haupt.username and any(a.username for a in andere):
                 haupt.username = next(a.username for a in andere if a.username)
-            alt_pw, alt_otp = haupt.password, haupt.otp
+            alt_pw = haupt.password
+            otps = {str(e.uuid): self._otp(e) for e in alle}
+            alt_otp, haupt_felder = otps[str(haupt.uuid)]
             if (q := gewaehlt("passwort")) is not None and q.password:
                 haupt.password = q.password
             elif not haupt.password and any(a.password for a in andere):
                 haupt.password = next(a.password for a in andere if a.password)
-            if (q := gewaehlt("totp")) is not None and q.otp:
-                haupt.otp = q.otp
-            elif not haupt.otp and (t := next((a.otp for a in andere if a.otp), None)):
-                haupt.otp = t
+            if (q := gewaehlt("totp")) is not None and otps[str(q.uuid)][0]:
+                neu_otp = otps[str(q.uuid)][0]
+            else:
+                neu_otp = alt_otp or next((otps[str(a.uuid)][0] for a in andere if otps[str(a.uuid)][0]), "")
+            if neu_otp and not (alt_otp and totp_werte(neu_otp) == totp_werte(alt_otp)):
+                for k in haupt_felder:             # sonst gäbe es zwei verschiedene Codes im Eintrag
+                    haupt.delete_custom_property(k)
+                haupt.otp = otp_fuer_keepass(neu_otp, haupt.title or "")
             if w.get("notizen") and w["notizen"] != "alle" and (q := gewaehlt("notizen")) is not None:
                 haupt.notes = q.notes or ""
             else:
@@ -1340,7 +1410,7 @@ class KeePassZiel(Ziel):
                 return k in (e.custom_properties or {}) and bool(e.is_custom_property_protected(k))
 
             alte_pws = [alt_pw, *[a.password for a in andere]]
-            alte_otps = [alt_otp, *[a.otp for a in andere]]
+            alte_otps = [alt_otp, *[otps[str(a.uuid)][0] for a in andere]]
             # gewählte Felder: Werte aller Einträge vor dem Zusammenführen merken
             gewaehlte = {k[5:]: [(e, (e.custom_properties or {}).get(k[5:])) for e in alle]
                          for k, i in w.items() if k.startswith("feld:") and i in nach_id}
@@ -1357,12 +1427,13 @@ class KeePassZiel(Ziel):
                     if k.startswith(FELD_TOTP_DUBLETTE):
                         alte_otps.append(v)
                         continue
-                    if k.startswith(self._SONDER) or k in gewaehlte:
+                    if k.startswith(self._SONDER) or k in gewaehlte or k in otps[str(a.uuid)][1]:
                         continue
                     eigene = haupt.custom_properties or {}
-                    if not eigene.get(k):
+                    # fremde Stellen/Takt würden den vorhandenen Code verfälschen
+                    if not eigene.get(k) and not (neu_otp and k in _OTP_EINSTELLUNGEN):
                         haupt.set_custom_property(k, v, protect=geschuetzt(a, k))      # leer → auffüllen
-                    elif eigene[k] != v and v not in [x for n, x in eigene.items() if n.startswith(k)]:
+                    elif eigene.get(k) != v and v not in [x for n, x in eigene.items() if n.startswith(k)]:
                         # ohne Wahl nichts verlieren: als „<Name> (Dublette)“ dazulegen
                         haupt.set_custom_property(frei(f"{k} (Dublette)"), v, protect=geschuetzt(a, k))
             for name, werte in gewaehlte.items():
@@ -1383,11 +1454,12 @@ class KeePassZiel(Ziel):
                 if pw and pw not in gesehen:
                     gesehen.add(pw)
                     haupt.set_custom_property(frei(FELD_DUBLETTE), pw, protect=True)
-            gesehen_otp = {haupt.otp} | {v for k, v in (haupt.custom_properties or {}).items()
-                                         if k.startswith(FELD_TOTP_DUBLETTE)}
+            gesehen_otp = {totp_werte(neu_otp)} if neu_otp else set()
+            gesehen_otp |= {totp_werte(v) for k, v in (haupt.custom_properties or {}).items()
+                            if v and k.startswith(FELD_TOTP_DUBLETTE)}
             for t in alte_otps:
-                if t and t not in gesehen_otp:
-                    gesehen_otp.add(t)
+                if t and totp_werte(t) not in gesehen_otp:
+                    gesehen_otp.add(totp_werte(t))
                     haupt.set_custom_property(frei(FELD_TOTP_DUBLETTE), t, protect=True)
             # im Dialog bearbeitet – EN: edited in the dialog
             if (t := w.get("name_text")) and isinstance(t, str) and t.strip():
@@ -1449,14 +1521,14 @@ class KeePassZiel(Ziel):
         def arbeit(kp):
             from tresorwart.ordner import ist_import_ordner
             n = weg = 0
-            from tresorwart.keepass import _gruppe_oder_none
+            from tresorwart.keepass import _gruppe_oder_none, _im_papierkorb
             papierkorb = _gruppe_oder_none(kp, "recyclebin_group")
             for item_id, pfad in zuordnung.items():
                 if pruefen is not None:
                     pruefen()
                 e = self._eintrag(kp, item_id)
                 jetzt = "/".join(x for x in (e.group.path if e.group is not None else []) if x)
-                if not pfad.strip("/ ") or (papierkorb is not None and e.group == papierkorb) or (
+                if not pfad.strip("/ ") or _im_papierkorb(e, papierkorb) or (
                         jetzt and not ist_import_ordner(jetzt)):
                     weg += 1
                     continue

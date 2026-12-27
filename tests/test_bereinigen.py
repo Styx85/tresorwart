@@ -1,5 +1,6 @@
 """Nebenspeicher bereinigen – nur was sicher im Haupttresor steht."""
 
+import base64
 import hashlib
 import json
 import os
@@ -203,7 +204,7 @@ def test_sicherungen_in_derselben_sekunde():
 
 
 def test_einmalcodes_und_zusatzfelder_vergleichen():
-    from tresorwart.keepass import _felder, _totp_ganz
+    from tresorwart.keepass import einmalcode
 
     def t(x):
         return merkmale(totp=x)
@@ -216,13 +217,23 @@ def test_einmalcodes_und_zusatzfelder_vergleichen():
     assert merkmale("a\r\nb") == merkmale("a\nb\n") and merkmale("a") != merkmale("b")
     assert merkmale(passkeys=[None]) != merkmale(passkeys=[None])
     assert merkmale(anhaenge=[("a", None)]) != merkmale(anhaenge=[("a", None)])
-    felder = {"otp-Backup-Codes": "1 2", "otp": g, "TimeOtp-Length": "8", "TimeOtp-Period": "30", "URL_1": "x"}
-    assert dict(_felder(felder, g)) == {"otp-Backup-Codes": "1 2"}
+    def code(otp=None, **felder):
+        c, weg = einmalcode(otp, {k.replace("_", " ").replace("0", "-"): v for k, v in felder.items()})
+        return t(c), weg
     acht = t(f"otpauth://totp/a?secret={g}&digits=8")
-    assert t(_totp_ganz(felder, g)) == acht == t(_totp_ganz({"TOTP Settings": "30;8"}, g)) != t(g)
-    assert t(_totp_ganz({"TOTP Settings": "30;6"}, g)) == t(_totp_ganz({}, g)) == t(g)
-    assert t(_totp_ganz({"TOTP Settings": "30;S"}, g)) == t(f"steam://{g}")
-    assert t(_totp_ganz({"TimeOtp-Algorithm": "HMAC-SHA-256"}, g)) == t(f"otpauth://totp/a?secret={g}&algorithm=SHA256")
+    assert code(TOTP_Seed=g, TOTP_Settings="30;8") == (acht, {"TOTP Seed", "TOTP Settings"})
+    assert code(TOTP_Seed=g, TOTP_Settings="30;6")[0] == code(TOTP_Seed=g)[0] == t(g) != acht
+    assert code(TOTP_Seed=g, TOTP_Settings="30;S")[0] == t(f"steam://{g}")
+    assert code(TimeOtp0Secret0Base32=g, TimeOtp0Algorithm="HMAC-SHA-256")[0] == t(f"otpauth://totp/a?secret={g}&algorithm=SHA256")
+    # Hex, Base64 und Text ergeben dasselbe Geheimnis
+    roh = b"Hello!\xde\xad\xbe\xef"
+    assert code(TimeOtp0Secret0Hex=roh.hex())[0] == code(TimeOtp0Secret0Base64=base64.b64encode(roh).decode())[0] == t(g)
+    assert code(TimeOtp0Secret="abc")[0] == t("MFRGG")
+    assert code("key=" + g + "&step=30&size=8")[0] == acht               # alte KeePassXC-Schreibweise
+    # doppelt gespeichert = erledigt; ein anderes Geheimnis, Zähler-Codes und eigene Felder bleiben Felder
+    assert code(g, TOTP_Seed=g)[1] == {"TOTP Seed"}
+    assert code(g, TOTP_Seed="MFRGG")[1] == set() == code(g, TOTP_Seed=g, TOTP_Settings="30;8")[1]
+    assert einmalcode(None, {"HmacOtp-Secret": "x", "otp-Backup-Codes": "1", "TimeOtp-Secret-Hex": "zz"}) == (None, frozenset())
 
 
 def test_beiwerk_bitwarden():
